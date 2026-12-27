@@ -187,15 +187,18 @@ class Placer {
 }
 
 // ---- palette -----------------------------------------------------------------
+// Albedo palette. Lifted from near-black values: with a single torch these
+// surfaces (desk tops, chair backs, shelf wood, floor tile) read as silhouettes
+// only; the shader's exposure does the mood, the albedo just has to exist.
 const C = {
-  shelfWood: [0.23, 0.16, 0.10], shelfDark: [0.15, 0.10, 0.07],
-  steel: [0.20, 0.22, 0.24], steelDark: [0.12, 0.13, 0.15],
-  brass: [0.55, 0.40, 0.16], iron: [0.08, 0.08, 0.09],
-  paper: [0.72, 0.68, 0.58], label: [0.62, 0.58, 0.48],
-  floorA: [0.16, 0.15, 0.14], floorB: [0.11, 0.11, 0.10],
-  ceiling: [0.13, 0.13, 0.12], beam: [0.10, 0.09, 0.08],
-  crate: [0.34, 0.25, 0.15], red: [0.45, 0.08, 0.06],
-  green: [0.10, 0.35, 0.16], amber: [1.0, 0.62, 0.18],
+  shelfWood: [0.40, 0.28, 0.17], shelfDark: [0.27, 0.19, 0.12],
+  steel: [0.34, 0.37, 0.40], steelDark: [0.21, 0.23, 0.26],
+  brass: [0.62, 0.46, 0.20], iron: [0.15, 0.15, 0.17],
+  paper: [0.78, 0.74, 0.64], label: [0.68, 0.64, 0.54],
+  floorA: [0.30, 0.28, 0.26], floorB: [0.20, 0.20, 0.19],
+  ceiling: [0.24, 0.24, 0.22], beam: [0.18, 0.16, 0.14],
+  crate: [0.46, 0.35, 0.22], red: [0.55, 0.11, 0.08],
+  green: [0.14, 0.42, 0.20], amber: [1.0, 0.62, 0.18],
 };
 const BOOK_COLORS = [
   [0.38, 0.16, 0.12], [0.14, 0.24, 0.20], [0.16, 0.20, 0.34], [0.42, 0.33, 0.18],
@@ -275,7 +278,7 @@ function crate(m, x, z, yaw, seed, stacked) {
   if (stacked) one(0.54, 0.35);
 }
 
-function deskAndChair(m, x, z, yaw, seed) {
+function deskAndChair(m, x, z, yaw, seed, lamps) {
   const p = new Placer(m, x, z, yaw);
   p.box(0, 0.76, 0, 1.5, 0.06, 0.75, C.shelfWood, { mat: MAT.wood });          // top
   p.box(0, 0.72, 0, 1.42, 0.04, 0.68, C.shelfDark, { mat: MAT.wood });         // apron
@@ -287,7 +290,7 @@ function deskAndChair(m, x, z, yaw, seed) {
     p.box(-0.48, 0.20 + i * 0.20, 0.335, 0.38, 0.16, 0.02, C.steelDark, { mat: MAT.metal });
     p.rod([-0.56, 0.20 + i * 0.20, 0.36], [-0.40, 0.20 + i * 0.20, 0.36], 0.012, 0.012, C.brass, { mat: MAT.metal });
   }
-  // papers, ledger, ink bottle, desk lamp (dead)
+  // papers, ledger, ink bottle, desk lamp (some still on emergency power)
   p.box(0.18, 0.80, 0.05, 0.42, 0.015, 0.30, C.paper, { mat: MAT.paper, yaw: 0.18 });
   p.box(0.20, 0.815, 0.04, 0.40, 0.012, 0.28, C.paper, { mat: MAT.paper, yaw: -0.07 });
   p.box(-0.05, 0.82, -0.18, 0.34, 0.07, 0.26, BOOK_COLORS[0], { mat: MAT.cloth, yaw: 0.3 });
@@ -295,6 +298,12 @@ function deskAndChair(m, x, z, yaw, seed) {
   p.cyl(0.62, 0.81, 0.18, 0.11, 0.04, C.iron, { mat: MAT.metal });
   p.rod([0.62, 0.83, 0.18], [0.55, 1.18, 0.10], 0.016, 0.016, C.iron, { mat: MAT.metal });
   p.lathe(0.50, 1.16, 0.07, [[0.02, 0.10], [0.05, 0.06], [0.13, -0.02], [0.15, -0.06]], C.green, { mat: MAT.metal, pitch: 0.5 });
+  const deskLit = hash(seed, 31) < 0.45;
+  p.ellipsoid(0.47, 1.10, 0.08, 0.035, 0.045, 0.035, [1, 0.82, 0.55], { em: deskLit ? 1.1 : 0.02 });
+  if (deskLit && lamps) {
+    const [lx, ly, lz] = p.pt(0.47, 1.08, 0.08);
+    lamps.push({ x: lx, y: ly, z: lz, kind: 'desk' });
+  }
   // chair, pushed back and turned
   const q = new Placer(m, ...(() => { const t = p.pt(0.15, 0, 0.78); return [t[0], t[2]]; })(), yaw + Math.PI + 0.4);
   q.box(0, 0.47, 0, 0.46, 0.05, 0.44, C.shelfWood, { mat: MAT.wood });
@@ -409,11 +418,12 @@ function paperPile(m, x, z, yaw, seed) {
   p.box(0.05, 0.10, 0, 0.36, 0.06, 0.28, BOOK_COLORS[2], { mat: MAT.cloth, yaw: 0.4 });
 }
 
-function hangingLamp(m, x, z, lit) {
+function hangingLamp(m, x, z, lit, lamps) {
   m.cyl(x, 3.05, z, 0.014, 0.5, C.iron, { mat: MAT.metal });
   m.lathe(x, 2.62, z, [[0.03, 0.20], [0.06, 0.14], [0.20, 0.02], [0.26, -0.04], [0.27, -0.07]],
-    [0.12, 0.20, 0.16], { mat: MAT.metal, seg: 18 });
-  m.ellipsoid(x, 2.56, z, 0.055, 0.07, 0.055, [1, 0.85, 0.6], { em: lit ? 0.9 : 0.02 });
+    [0.16, 0.27, 0.21], { mat: MAT.metal, seg: 18 });
+  m.ellipsoid(x, 2.56, z, 0.055, 0.07, 0.055, [1, 0.85, 0.6], { em: lit ? 1.3 : 0.02 });
+  if (lit && lamps) lamps.push({ x, y: 2.52, z, kind: 'ceiling' });
 }
 
 // ---- static scene: architecture + furnishing ---------------------------------
@@ -462,10 +472,11 @@ export function buildStatic(map, mapN) {
 
   // furnishing: props against walls in open cells, deterministic
   let propCount = 0;
+  const lamps = []; // lit fixtures, handed to the host as point lights
   for (let cz = 1; cz < H - 1; cz++) for (let cx = 1; cx < W - 1; cx++) {
     if (isWall(cx, cz)) continue;
     const wx = cx * 2 + 1, wz = cz * 2 + 1;
-    if ((cx + cz) % 3 === 0 && hash(cx, cz, 11) < 0.5) hangingLamp(m, wx, wz, hash(cx, cz, 12) < 0.16);
+    if ((cx + cz) % 3 === 0 && hash(cx, cz, 11) < 0.5) hangingLamp(m, wx, wz, hash(cx, cz, 12) < 0.34, lamps);
     const wallDir = [[0, -1], [0, 1], [-1, 0], [1, 0]].find(([dx, dz]) => isWall(cx + dx, cz + dz));
     if (!wallDir) continue;
     const [dx, dz] = wallDir;
@@ -480,7 +491,7 @@ export function buildStatic(map, mapN) {
     else if (r < 0.30) { cart(m, wx, wz, yaw + 0.3, seed); propCount++; }
     else if (r < 0.34) { paperPile(m, wx + (hash(cx, cz, 16) - 0.5), wz + (hash(cx, cz, 17) - 0.5), yaw, seed); propCount++; }
     else if (r < 0.37) { extinguisher(m, wx + dx * 0.78, wz + dz * 0.78, yaw); propCount++; }
-    else if (r < 0.42) { deskAndChair(m, wx + dx * 0.30, wz + dz * 0.30, yaw, seed); propCount++; }
+    else if (r < 0.42) { deskAndChair(m, wx + dx * 0.30, wz + dz * 0.30, yaw, seed, lamps); propCount++; }
     // wall-mounted pieces on the shelf face itself
     const r2 = hash(cx, cz, 18);
     if (r2 < 0.05) wallClock(m, wx + dx * 0.96, wz + dz * 0.96, yaw);
@@ -491,7 +502,7 @@ export function buildStatic(map, mapN) {
         0.30, 0.006, 0.42, C.paper, { mat: MAT.paper, yaw: hash(cx, cz, 22) * Math.PI });
     }
   }
-  return { data: m.data(), count: m.count, props: propCount };
+  return { data: m.data(), count: m.count, props: propCount, lamps };
 }
 
 // ---- dynamic pieces: pickups, exit door, the thing ---------------------------

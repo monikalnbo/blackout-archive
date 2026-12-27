@@ -7,8 +7,13 @@ drawn with WebGPU. The whole game — maze, player movement and collision,
 the thing that hunts you (BFS pathfinding over the stacks), flashlight
 battery, win/lose — compiles to one freestanding wasm module that imports
 nothing from the host. The page only feeds it input and draws its frame:
-a procedurally modeled archive (shelves, furniture, props, the thing), a flickering flashlight cone, fog, film grain, and
-synthesized audio (drone, heartbeat, footsteps). No assets.
+a procedurally modeled archive (shelves, furniture, props, the thing),
+layered lighting (hemisphere ambient, a wide flickering flashlight cone
+with spill, real point lights for the lit ceiling/desk lamps, glowing
+pickups and exit, emergency-light flash bursts), fog, film grain, and
+synthesized audio (drone, room air, fluorescent hum, drips, distant
+clangs, footsteps, torch clicks, paper rustle, the thing's breathing,
+heartbeat). No assets.
 
 **Play:** https://monikalnbo.github.io/blackout-archive/
 
