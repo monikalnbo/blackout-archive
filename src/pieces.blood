@@ -1,418 +1,682 @@
 namespace ba
 
-// Layer 2a: Furniture, props, and reusable dynamic item pieces.
-// Modeled after hell-house's src/pieces.blood. Every piece is modeled in local
-// space facing +Z and built once into the shared Mesh buffer.
+// Procedural modeling pieces for Blackout Archive, translated from
+// docs/models.js (our own original modeling code) to Blood.
+//
+// Every furniture piece is modeled facing +Z with its base on y=0 and
+// stood at (x, z) with a yaw via Placer. Dynamic props (file cabinet,
+// battery, exit door, monster parts) are modeled in local space at the
+// origin facing +Z; the renderer places/animates them with an M4 per
+// Part. Lamp is defined in furnish.blood (same namespace).
 
-// ---- lifted albedo palette (matches commit 8c987c3) -------------------------
-pub const C_SHELF_WOOD: V3 = V3 { x: 0.40, y: 0.28, z: 0.17 }
-pub const C_SHELF_DARK: V3 = V3 { x: 0.27, y: 0.19, z: 0.12 }
-pub const C_STEEL: V3 = V3 { x: 0.34, y: 0.37, z: 0.40 }
-pub const C_STEEL_DARK: V3 = V3 { x: 0.21, y: 0.23, z: 0.26 }
-pub const C_BRASS: V3 = V3 { x: 0.62, y: 0.46, z: 0.20 }
-pub const C_IRON: V3 = V3 { x: 0.15, y: 0.15, z: 0.17 }
-pub const C_PAPER: V3 = V3 { x: 0.78, y: 0.74, z: 0.64 }
-pub const C_LABEL: V3 = V3 { x: 0.68, y: 0.64, z: 0.54 }
-pub const C_FLOOR_A: V3 = V3 { x: 0.30, y: 0.28, z: 0.26 }
-pub const C_FLOOR_B: V3 = V3 { x: 0.20, y: 0.20, z: 0.19 }
-pub const C_CEILING: V3 = V3 { x: 0.24, y: 0.24, z: 0.22 }
-pub const C_BEAM: V3 = V3 { x: 0.18, y: 0.16, z: 0.14 }
-pub const C_CRATE: V3 = V3 { x: 0.46, y: 0.35, z: 0.22 }
-pub const C_RED: V3 = V3 { x: 0.55, y: 0.11, z: 0.08 }
-pub const C_GREEN: V3 = V3 { x: 0.14, y: 0.42, z: 0.20 }
-pub const C_AMBER: V3 = V3 { x: 1.0, y: 0.62, z: 0.18 }
-pub const C_BATT_BODY: V3 = V3 { x: 0.16, y: 0.42, z: 0.20 }
-pub const C_BATT_GLOW: V3 = V3 { x: 0.20, y: 0.90, z: 0.35 }
-pub const C_EXIT_DOOR: V3 = V3 { x: 0.14, y: 0.20, z: 0.16 }
-pub const C_EXIT_RECESS: V3 = V3 { x: 0.10, y: 0.15, z: 0.12 }
-pub const C_EXIT_PANEL: V3 = V3 { x: 0.16, y: 0.23, z: 0.18 }
-pub const C_EXIT_GLASS: V3 = V3 { x: 0.35, y: 0.50, z: 0.40 }
-pub const C_EXIT_SIGN: V3 = V3 { x: 0.20, y: 1.0, z: 0.45 }
-pub const C_EXIT_INK: V3 = V3 { x: 0.02, y: 0.10, z: 0.04 }
-pub const C_BULB: V3 = V3 { x: 1.0, y: 0.85, z: 0.60 }
-pub const C_DESK_BULB: V3 = V3 { x: 1.0, y: 0.82, z: 0.55 }
-pub const C_LAMP_SHADE: V3 = V3 { x: 0.16, y: 0.27, z: 0.21 }
-pub const C_CORK: V3 = V3 { x: 0.30, y: 0.24, z: 0.16 }
+// ---- palette ---------------------------------------------------------------
+// Albedo palette. Lifted from near-black values: with a single torch
+// these surfaces read as silhouettes only; the shader's exposure does
+// the mood, the albedo just has to exist. Prefixed col_ so nothing here
+// collides with names in the mesh/world files.
 
-priv fn book_color(i: u64) -> V3 {
-    match i % 8 {
-        0 => v3(0.38, 0.16, 0.12)
-        1 => v3(0.14, 0.24, 0.20)
-        2 => v3(0.16, 0.20, 0.34)
-        3 => v3(0.42, 0.33, 0.18)
-        4 => v3(0.30, 0.24, 0.30)
-        5 => v3(0.24, 0.30, 0.14)
-        6 => v3(0.48, 0.40, 0.28)
-        _ => v3(0.20, 0.16, 0.14)
-    }
-}
-priv fn box_color(i: u64) -> V3 {
-    match i % 4 {
-        0 => v3(0.45, 0.38, 0.26)
-        1 => v3(0.38, 0.36, 0.30)
-        2 => v3(0.30, 0.34, 0.28)
-        _ => v3(0.40, 0.30, 0.22)
-    }
+pub fn col_shelf_wood() -> Col { col(0.40, 0.28, 0.17) }
+pub fn col_shelf_dark() -> Col { col(0.27, 0.19, 0.12) }
+pub fn col_steel() -> Col { col(0.34, 0.37, 0.40) }
+pub fn col_steel_dark() -> Col { col(0.21, 0.23, 0.26) }
+pub fn col_brass() -> Col { col(0.62, 0.46, 0.20) }
+pub fn col_iron() -> Col { col(0.15, 0.15, 0.17) }
+pub fn col_paper() -> Col { col(0.78, 0.74, 0.64) }
+pub fn col_label() -> Col { col(0.68, 0.64, 0.54) }
+pub fn col_floor_a() -> Col { col(0.30, 0.28, 0.26) }
+pub fn col_floor_b() -> Col { col(0.20, 0.20, 0.19) }
+pub fn col_ceiling() -> Col { col(0.24, 0.24, 0.22) }
+pub fn col_beam() -> Col { col(0.18, 0.16, 0.14) }
+pub fn col_crate() -> Col { col(0.46, 0.35, 0.22) }
+pub fn col_red() -> Col { col(0.55, 0.11, 0.08) }
+pub fn col_green() -> Col { col(0.14, 0.42, 0.20) }
+pub fn col_amber() -> Col { col(1.0, 0.62, 0.18) }
+
+/// BOOK_COLORS from models.js, as an index function.
+pub fn book_color(i: u64) -> Col {
+    if i == 0 { return col(0.38, 0.16, 0.12) }
+    if i == 1 { return col(0.14, 0.24, 0.20) }
+    if i == 2 { return col(0.16, 0.20, 0.34) }
+    if i == 3 { return col(0.42, 0.33, 0.18) }
+    if i == 4 { return col(0.30, 0.24, 0.30) }
+    if i == 5 { return col(0.24, 0.30, 0.14) }
+    if i == 6 { return col(0.48, 0.40, 0.28) }
+    col(0.20, 0.16, 0.14)
 }
 
-// ---- static furniture pieces ------------------------------------------------
+/// BOX_COLORS from models.js, as an index function.
+pub fn box_color(i: u64) -> Col {
+    if i == 0 { return col(0.45, 0.38, 0.26) }
+    if i == 1 { return col(0.38, 0.36, 0.30) }
+    if i == 2 { return col(0.30, 0.34, 0.28) }
+    col(0.40, 0.30, 0.22)
+}
 
-pub fn shelf_face(mut m: Mesh, cx: f32, cz: f32, yaw: f32, seed: f32) {
-    let was = m.stand(v3(cx, 0.0, cz), yaw)
-    // open_back=true skips only -Z (against wall core); underside -Y stays visible.
-    m.box_r(v3(-0.94, 1.55, 0.86), v3(0.10, 3.1, 0.26), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    m.box_r(v3(0.94, 1.55, 0.86), v3(0.10, 3.1, 0.26), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    m.box_r(v3(0.0, 3.08, 0.86), v3(2.0, 0.12, 0.30), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    m.box_r(v3(0.0, 3.18, 0.88), v3(2.08, 0.08, 0.36), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    m.box_r(v3(0.0, 3.25, 0.86), v3(2.0, 0.07, 0.30), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    m.box_r(v3(0.0, 0.09, 0.88), v3(2.0, 0.18, 0.32), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    m.box_r(v3(0.0, 1.55, 0.74), v3(1.84, 3.0, 0.04), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-    let levels: [f32; 4] = [0.20, 0.90, 1.60, 2.30]
-    for li in 0u64..4u64 {
-        let base_y = levels[li]
-        let lf = li.to_f32()
-        m.box_r(v3(0.0, base_y, 0.87), v3(1.84, 0.05, 0.26), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
-        if hash3(seed, lf, 1.0) < 0.42 {
-            let x: f32 = -0.86
-            let bi: f32 = 0.0
-            while x < 0.66 {
-                let w = 0.42 + hash3(seed + bi, lf, 2.0) * 0.16
-                let col = box_color((hash3(seed + bi, lf, 3.0) * 4.0).to_u64())
-                let h = 0.48 + hash3(seed + bi, lf, 4.0) * 0.12
-                m.box_r(v3(x + w * 0.5, base_y + 0.03 + h * 0.5, 0.87), v3(w - 0.02, h, 0.22), col, 0.0, 0.0, 0.0, 0.0, MAT_PAPER, true)
-                m.box_r(v3(x + w * 0.5, base_y + 0.03 + h - 0.025, 0.90), v3(w, 0.05, 0.24), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_PAPER, true)
-                m.box_r(v3(x + w * 0.5, base_y + 0.34, 0.99), v3(w * 0.55, 0.15, 0.012), C_LABEL, 0.0, 0.0, 0.0, 0.0, MAT_PAPER, true)
-                x += w + 0.015
-                bi += 1.0
+/// Colour scaled by a brightness factor (per-cell variation in JS was
+/// base.map(c => c * v)).
+pub fn col_scaled(c: Col, v: f32) -> Col { col(c.r * v, c.g * v, c.b * v) }
+
+// hashf returns 0..1; these pick a palette index the way JS did with
+// Math.floor(hash(...) * COLORS.length), clamped so 1.0 stays in range.
+priv fn pick8(h: f32) -> u64 { minf(h * 8.0, 7.0).to_i64().to_u64() }
+priv fn pick4(h: f32) -> u64 { minf(h * 4.0, 3.0).to_i64().to_u64() }
+
+// Common Opt presets. open_back skips the back (-z) and bottom (-y)
+// faces, which shelf contents never show.
+priv fn opt_plain() -> Opt { Opt { mat: MAT_PLAIN, ..Opt {} } }
+priv fn opt_wood() -> Opt { Opt { mat: MAT_WOOD, ..Opt {} } }
+priv fn opt_wood_open() -> Opt { Opt { mat: MAT_WOOD, open_back: true, ..Opt {} } }
+priv fn opt_metal() -> Opt { Opt { mat: MAT_METAL, ..Opt {} } }
+priv fn opt_metal_open() -> Opt { Opt { mat: MAT_METAL, open_back: true, ..Opt {} } }
+priv fn opt_paper() -> Opt { Opt { mat: MAT_PAPER, ..Opt {} } }
+priv fn opt_paper_open() -> Opt { Opt { mat: MAT_PAPER, open_back: true, ..Opt {} } }
+priv fn opt_cloth() -> Opt { Opt { mat: MAT_CLOTH, ..Opt {} } }
+priv fn opt_cloth_open() -> Opt { Opt { mat: MAT_CLOTH, open_back: true, ..Opt {} } }
+
+// ---- furniture pieces (each modeled part by part, facing +Z) --------------
+
+// One archive shelving face: uprights, shelf boards, cornice moulding,
+// plinth, and rows of books / archive boxes with labels. The face sits
+// at local z ~0.86..1.0, i.e. on the surface of a 2 m wall cell whose
+// centre is (x, z); yaw turns local +Z toward the exposed side.
+pub fn piece_shelf_face(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    let si: i64 = 0
+    while si < 2 {
+        let s = if si == 0 { -1.0 } else { 1.0 }
+        p.box(mut m, s * 0.94, 1.55, 0.86, 0.10, 3.1, 0.26, col_shelf_wood(), opt_wood_open())
+        si += 1
+    }
+    p.box(mut m, 0.0, 3.08, 0.86, 2.0, 0.12, 0.30, col_shelf_wood(), opt_wood_open())
+    p.box(mut m, 0.0, 3.18, 0.88, 2.08, 0.08, 0.36, col_shelf_dark(), opt_wood_open())
+    p.box(mut m, 0.0, 3.25, 0.86, 2.0, 0.07, 0.30, col_shelf_wood(), opt_wood_open())
+    p.box(mut m, 0.0, 0.09, 0.88, 2.0, 0.18, 0.32, col_shelf_dark(), opt_wood_open())
+    p.box(mut m, 0.0, 1.55, 0.74, 1.84, 3.0, 0.04, col_shelf_dark(), opt_wood_open())
+    let li: i64 = 0
+    while li < 4 {
+        let base_y = if li == 0 { 0.20 } else if li == 1 { 0.90 } else if li == 2 { 1.60 } else { 2.30 }
+        let lif = li.to_f32()
+        p.box(mut m, 0.0, base_y, 0.87, 1.84, 0.05, 0.26, col_shelf_wood(), opt_wood_open())
+        if hashf(seed, lif, 1.0) < 0.42 {
+            // Archive boxes: body + lid strip + label.
+            let bx: f32 = -0.86
+            let bi: i64 = 0
+            while bx < 0.66 {
+                let bif = bi.to_f32()
+                let w = 0.42 + hashf(seed + bif, lif, 2.0) * 0.16
+                let c = box_color(pick4(hashf(seed + bif, lif, 3.0)))
+                let h = 0.48 + hashf(seed + bif, lif, 4.0) * 0.12
+                p.box(mut m, bx + w / 2.0, base_y + 0.03 + h / 2.0, 0.87, w - 0.02, h, 0.22, c, opt_paper_open())
+                p.box(mut m, bx + w / 2.0, base_y + 0.03 + h - 0.025, 0.90, w, 0.05, 0.24, col_shelf_dark(), opt_paper_open())
+                p.box(mut m, bx + w / 2.0, base_y + 0.34, 0.99, w * 0.55, 0.15, 0.012, col_label(), opt_paper_open())
+                bx += w + 0.015
+                bi += 1
             }
         } else {
-            let x: f32 = -0.86
-            let bi: f32 = 0.0
-            while x < 0.62 {
-                let r = hash3(seed + bi * 3.0, lf, 5.0)
+            // Book clusters (cloth shader stripes read as individual
+            // spines), plus a leaning volume for silhouette.
+            let bx: f32 = -0.86
+            let bi: i64 = 0
+            while bx < 0.62 {
+                let bif = bi.to_f32()
+                let r = hashf(seed + bif * 3.0, lif, 5.0)
                 if r > 0.90 {
-                    for s_idx in 0u64..3u64 {
-                        let col = book_color((hash3(seed + bi + s_idx.to_f32(), lf, 6.0) * 8.0).to_u64())
-                        m.box_r(v3(x + 0.17, base_y + 0.07 + s_idx.to_f32() * 0.085, 0.87), v3(0.34, 0.08, 0.24), col, 0.0, 0.0, 0.0, 0.0, MAT_CLOTH, true)
+                    // Horizontal stack of three.
+                    let s_idx: i64 = 0
+                    while s_idx < 3 {
+                        let c = book_color(pick8(hashf(seed + (bi + s_idx).to_f32(), lif, 6.0)))
+                        p.box(mut m, bx + 0.17, base_y + 0.07 + s_idx.to_f32() * 0.085, 0.87, 0.34, 0.08, 0.24, c, opt_cloth_open())
+                        s_idx += 1
                     }
-                    x += 0.38
-                    bi += 1.0
-                    continue
+                    bx += 0.38
+                } else {
+                    let w = 0.26 + hashf(seed + bif, lif, 7.0) * 0.18
+                    let h = 0.46 + hashf(seed + bif, lif, 8.0) * 0.16
+                    let c = book_color(pick8(hashf(seed + bif, lif, 9.0)))
+                    p.box(mut m, bx + w / 2.0, base_y + 0.03 + h / 2.0, 0.87, w, h, 0.20, c, opt_cloth_open())
+                    if hashf(seed + bif, lif, 11.0) < 0.55 {
+                        p.box(mut m, bx + w / 2.0, base_y + 0.03 + h * 0.80, 0.975, w * 0.92, 0.02, 0.012, col_brass(), opt_metal_open())
+                    }
+                    bx += w + 0.012
                 }
-                let w = 0.26 + hash3(seed + bi, lf, 7.0) * 0.18
-                let h = 0.46 + hash3(seed + bi, lf, 8.0) * 0.16
-                let col = book_color((hash3(seed + bi, lf, 9.0) * 8.0).to_u64())
-                m.box_r(v3(x + w * 0.5, base_y + 0.03 + h * 0.5, 0.87), v3(w, h, 0.20), col, 0.0, 0.0, 0.0, 0.0, MAT_CLOTH, true)
-                if hash3(seed + bi, lf, 11.0) < 0.55 {
-                    m.box_r(v3(x + w * 0.5, base_y + 0.03 + h * 0.80, 0.975), v3(w * 0.92, 0.02, 0.012), C_BRASS, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-                }
-                x += w + 0.012
-                bi += 1.0
+                bi += 1
             }
-            let lean_col = book_color((hash3(seed, lf, 10.0) * 8.0).to_u64())
-            m.box_r(v3(0.78, base_y + 0.27, 0.87), v3(0.09, 0.54, 0.20), lean_col, 0.0, 0.0, 0.18, 0.0, MAT_CLOTH, true)
+            let lean = book_color(pick8(hashf(seed, lif, 10.0)))
+            p.box(mut m, 0.78, base_y + 0.27, 0.87, 0.09, 0.54, 0.20, lean, Opt { mat: MAT_CLOTH, roll: 0.18, open_back: true, ..Opt {} })
         }
+        li += 1
     }
-    m.back(was)
 }
 
-priv fn draw_crate_one(mut m: Mesh, x: f32, y: f32, z: f32, yaw: f32, seed: f32) {
-    let was = m.stand(v3(x, y, z), yaw)
-    m.box(v3(0.0, 0.26, 0.0), v3(0.62, 0.52, 0.62), C_CRATE, 0.0, MAT_WOOD)
-    let ys: [f32; 3] = [0.06, 0.26, 0.46]
-    for i in 0u64..3u64 {
-        let yy = ys[i]
-        m.box(v3(0.0, yy, 0.315), v3(0.66, 0.09, 0.03), C_SHELF_WOOD, 0.0, MAT_WOOD)
-        m.box(v3(0.0, yy, -0.315), v3(0.66, 0.09, 0.03), C_SHELF_WOOD, 0.0, MAT_WOOD)
-        m.box(v3(0.315, yy, 0.0), v3(0.03, 0.09, 0.66), C_SHELF_WOOD, 0.0, MAT_WOOD)
-        m.box(v3(-0.315, yy, 0.0), v3(0.03, 0.09, 0.66), C_SHELF_WOOD, 0.0, MAT_WOOD)
+priv fn crate_one(mut m: Mesh, x: f32, z: f32, yaw: f32, oy: f32, seed: f32) {
+    let q = placer_y(x, oy, z, yaw)
+    q.box(mut m, 0.0, 0.26, 0.0, 0.62, 0.52, 0.62, col_crate(), opt_wood())
+    let yi: i64 = 0
+    while yi < 3 {
+        let yy = if yi == 0 { 0.06 } else if yi == 1 { 0.26 } else { 0.46 }
+        q.box(mut m, 0.0, yy, 0.315, 0.66, 0.09, 0.03, col_shelf_wood(), opt_wood())
+        q.box(mut m, 0.0, yy, -0.315, 0.66, 0.09, 0.03, col_shelf_wood(), opt_wood())
+        q.box(mut m, 0.315, yy, 0.0, 0.03, 0.09, 0.66, col_shelf_wood(), opt_wood())
+        q.box(mut m, -0.315, yy, 0.0, 0.03, 0.09, 0.66, col_shelf_wood(), opt_wood())
+        yi += 1
     }
-    m.box_r(v3(0.0, 0.26, 0.32), v3(0.30, 0.16, 0.012), C_LABEL, 0.0, 0.0, (hash2(seed, y) - 0.5) * 0.2, 0.0, MAT_PAPER, false)
-    m.back(was)
+    let tilt = (hashf(seed, oy, 0.0) - 0.5) * 0.2
+    q.box(mut m, 0.0, 0.26, 0.32, 0.30, 0.16, 0.012, col_label(), Opt { mat: MAT_PAPER, roll: tilt, ..Opt {} })
 }
 
-pub fn crate_prop(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32, stacked: bool) {
-    draw_crate_one(mut m, x, 0.0, z, yaw, seed)
-    if stacked { draw_crate_one(mut m, x, 0.54, z, yaw + 0.35, seed) }
+pub fn piece_crate(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32, stacked: bool) {
+    crate_one(mut m, x, z, yaw, 0.0, seed)
+    if stacked { crate_one(mut m, x, z, yaw + 0.35, 0.54, seed) }
 }
 
-pub fn desk_and_chair(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32, mut lamps: Vec<Lamp>) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    m.box(v3(0.0, 0.76, 0.0), v3(1.5, 0.06, 0.75), C_SHELF_WOOD, 0.0, MAT_WOOD)
-    m.box(v3(0.0, 0.72, 0.0), v3(1.42, 0.04, 0.68), C_SHELF_DARK, 0.0, MAT_WOOD)
-    let leg_prof: [f32; 10] = [0.045, 0.0, 0.03, 0.18, 0.05, 0.38, 0.032, 0.58, 0.045, 0.73]
-    let signs: [f32; 2] = [-1.0, 1.0]
-    for si in 0u64..2u64 {
-        for sj in 0u64..2u64 {
-            m.lathe(v3(signs[si] * 0.68, 0.0, signs[sj] * 0.30), leg_prof, 14, 1.0, 1.0, 0.0, 0.0, 0.0, C_SHELF_DARK, 0.0, MAT_WOOD)
+pub fn piece_desk_and_chair(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32, mut lamps: Vec<Lamp>) {
+    let p = placer(x, z, yaw)
+    p.box(mut m, 0.0, 0.76, 0.0, 1.5, 0.06, 0.75, col_shelf_wood(), opt_wood())
+    p.box(mut m, 0.0, 0.72, 0.0, 1.42, 0.04, 0.68, col_shelf_dark(), opt_wood())
+    let xi: i64 = 0
+    while xi < 2 {
+        let sx = if xi == 0 { -1.0 } else { 1.0 }
+        let zi: i64 = 0
+        while zi < 2 {
+            let sz = if zi == 0 { -1.0 } else { 1.0 }
+            p.lathe(mut m, sx * 0.68, 0.0, sz * 0.30,
+                [0.045, 0.0, 0.03, 0.18, 0.05, 0.38, 0.032, 0.58, 0.045, 0.73],
+                col_shelf_dark(), opt_wood())
+            zi += 1
         }
+        xi += 1
     }
-    m.box(v3(-0.48, 0.40, 0.0), v3(0.44, 0.62, 0.64), C_STEEL, 0.0, MAT_METAL)
-    for i in 0u64..3u64 {
-        let yy = 0.20 + i.to_f32() * 0.20
-        m.box(v3(-0.48, yy, 0.335), v3(0.38, 0.16, 0.02), C_STEEL_DARK, 0.0, MAT_METAL)
-        m.rod(v3(-0.56, yy, 0.36), v3(-0.40, yy, 0.36), 0.012, 0.012, 10, C_BRASS, 0.0, MAT_METAL)
+    // Drawer pedestal.
+    p.box(mut m, -0.48, 0.40, 0.0, 0.44, 0.62, 0.64, col_steel(), opt_metal())
+    let i: i64 = 0
+    while i < 3 {
+        let ly = 0.20 + i.to_f32() * 0.20
+        p.box(mut m, -0.48, ly, 0.335, 0.38, 0.16, 0.02, col_steel_dark(), opt_metal())
+        p.rod(mut m, v3(-0.56, ly, 0.36), v3(-0.40, ly, 0.36), 0.012, 0.012, col_brass(), opt_metal())
+        i += 1
     }
-    m.box_r(v3(0.18, 0.80, 0.05), v3(0.42, 0.015, 0.30), C_PAPER, 0.18, 0.0, 0.0, 0.0, MAT_PAPER, false)
-    m.box_r(v3(0.20, 0.815, 0.04), v3(0.40, 0.012, 0.28), C_PAPER, -0.07, 0.0, 0.0, 0.0, MAT_PAPER, false)
-    m.box_r(v3(-0.05, 0.82, -0.18), v3(0.34, 0.07, 0.26), book_color(0), 0.30, 0.0, 0.0, 0.0, MAT_CLOTH, false)
-    m.cyl(v3(0.48, 0.83, -0.16), 0.035, 0.035, 0.09, 12, C_IRON, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    m.cyl(v3(0.62, 0.81, 0.18), 0.11, 0.11, 0.04, 12, C_IRON, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    m.rod(v3(0.62, 0.83, 0.18), v3(0.55, 1.18, 0.10), 0.016, 0.016, 10, C_IRON, 0.0, MAT_METAL)
-    let shade_prof: [f32; 8] = [0.02, 0.10, 0.05, 0.06, 0.13, -0.02, 0.15, -0.06]
-    m.lathe(v3(0.50, 1.16, 0.07), shade_prof, 14, 1.0, 1.0, 0.0, 0.5, 0.0, C_GREEN, 0.0, MAT_METAL)
-    let desk_lit = hash2(seed, 31.0) < 0.45
-    m.ellipsoid(v3(0.47, 1.10, 0.08), 0.035, 0.045, 0.035, 10, 7, 0.0, 0.0, 0.0, C_DESK_BULB, if desk_lit { 1.1 } else { 0.02 }, MAT_PLAIN)
+    // Papers, ledger, ink bottle, desk lamp (some still on emergency power).
+    p.box(mut m, 0.18, 0.80, 0.05, 0.42, 0.015, 0.30, col_paper(), Opt { mat: MAT_PAPER, yaw: 0.18, ..Opt {} })
+    p.box(mut m, 0.20, 0.815, 0.04, 0.40, 0.012, 0.28, col_paper(), Opt { mat: MAT_PAPER, yaw: -0.07, ..Opt {} })
+    p.box(mut m, -0.05, 0.82, -0.18, 0.34, 0.07, 0.26, book_color(0), Opt { mat: MAT_CLOTH, yaw: 0.3, ..Opt {} })
+    p.cyl(mut m, 0.48, 0.83, -0.16, 0.035, 0.09, col_iron(), opt_metal())
+    p.cyl(mut m, 0.62, 0.81, 0.18, 0.11, 0.04, col_iron(), opt_metal())
+    p.rod(mut m, v3(0.62, 0.83, 0.18), v3(0.55, 1.18, 0.10), 0.016, 0.016, col_iron(), opt_metal())
+    p.lathe(mut m, 0.50, 1.16, 0.07,
+        [0.02, 0.10, 0.05, 0.06, 0.13, -0.02, 0.15, -0.06],
+        col_green(), Opt { mat: MAT_METAL, pitch: 0.5, ..Opt {} })
+    let desk_lit = hashf(seed, 31.0, 0.0) < 0.45
+    let bulb_em = if desk_lit { 1.1 } else { 0.02 }
+    p.ellipsoid(mut m, 0.47, 1.10, 0.08, 0.035, 0.045, 0.035, col(1.0, 0.82, 0.55), Opt { mat: MAT_PLAIN, em: bulb_em, ..Opt {} })
     if desk_lit {
-        let lp = v3(x, 0.0, z).add(rot_euler(v3(0.47, 1.08, 0.08), yaw, 0.0, 0.0))
-        lamps.push(Lamp { x: lp.x, y: lp.y, z: lp.z, kind: 1 })
+        let t = p.pt(0.47, 1.08, 0.08)
+        lamps.push(Lamp { x: t.x, y: t.y, z: t.z, kind: 1 })
     }
-    let cw = m.stand(v3(0.15, 0.0, 0.78), PI + 0.4)
-    m.box(v3(0.0, 0.47, 0.0), v3(0.46, 0.05, 0.44), C_SHELF_WOOD, 0.0, MAT_WOOD)
-    for si in 0u64..2u64 {
-        for sj in 0u64..2u64 {
-            m.cyl(v3(signs[si] * 0.19, 0.23, signs[sj] * 0.18), 0.024, 0.024, 0.46, 10, C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    // Chair, pushed back and turned.
+    let ct = p.pt(0.15, 0.0, 0.78)
+    let q = placer(ct.x, ct.z, yaw + PI + 0.4)
+    q.box(mut m, 0.0, 0.47, 0.0, 0.46, 0.05, 0.44, col_shelf_wood(), opt_wood())
+    let xi2: i64 = 0
+    while xi2 < 2 {
+        let sx = if xi2 == 0 { -1.0 } else { 1.0 }
+        let zi2: i64 = 0
+        while zi2 < 2 {
+            let sz = if zi2 == 0 { -1.0 } else { 1.0 }
+            q.cyl(mut m, sx * 0.19, 0.23, sz * 0.18, 0.024, 0.46, col_shelf_dark(), opt_wood())
+            zi2 += 1
         }
+        q.box(mut m, sx * 0.19, 0.78, -0.20, 0.045, 0.66, 0.045, col_shelf_dark(), opt_wood())
+        xi2 += 1
     }
-    m.box(v3(-0.19, 0.78, -0.20), v3(0.045, 0.66, 0.045), C_SHELF_DARK, 0.0, MAT_WOOD)
-    m.box(v3(0.19, 0.78, -0.20), v3(0.045, 0.66, 0.045), C_SHELF_DARK, 0.0, MAT_WOOD)
-    m.box(v3(0.0, 1.06, -0.20), v3(0.42, 0.11, 0.035), C_SHELF_WOOD, 0.0, MAT_WOOD)
-    m.box(v3(0.0, 0.84, -0.20), v3(0.38, 0.07, 0.03), C_SHELF_WOOD, 0.0, MAT_WOOD)
-    m.back(cw)
-    m.back(was)
+    q.box(mut m, 0.0, 1.06, -0.20, 0.42, 0.11, 0.035, col_shelf_wood(), opt_wood())
+    q.box(mut m, 0.0, 0.84, -0.20, 0.38, 0.07, 0.03, col_shelf_wood(), opt_wood())
 }
 
-pub fn card_catalog(mut m: Mesh, x: f32, z: f32, yaw: f32) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    m.box(v3(0.0, 0.72, 0.0), v3(1.30, 1.34, 0.48), C_SHELF_WOOD, 0.0, MAT_WOOD)
-    m.box(v3(0.0, 1.42, 0.0), v3(1.38, 0.06, 0.54), C_SHELF_DARK, 0.0, MAT_WOOD)
-    m.box(v3(0.0, 0.04, 0.0), v3(1.34, 0.08, 0.52), C_SHELF_DARK, 0.0, MAT_WOOD)
-    for r in 0u64..6u64 {
-        for c_idx in 0u64..5u64 {
+pub fn piece_card_catalog(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    p.box(mut m, 0.0, 0.72, 0.0, 1.30, 1.34, 0.48, col_shelf_wood(), opt_wood())
+    p.box(mut m, 0.0, 1.42, 0.0, 1.38, 0.06, 0.54, col_shelf_dark(), opt_wood())
+    p.box(mut m, 0.0, 0.04, 0.0, 1.34, 0.08, 0.52, col_shelf_dark(), opt_wood())
+    let r: i64 = 0
+    while r < 6 {
+        let c_idx: i64 = 0
+        while c_idx < 5 {
             let lx = -0.50 + c_idx.to_f32() * 0.25
             let ly = 0.20 + r.to_f32() * 0.205
-            m.box(v3(lx, ly, 0.245), v3(0.225, 0.18, 0.02), C_SHELF_DARK, 0.0, MAT_WOOD)
-            m.box(v3(lx, ly + 0.035, 0.26), v3(0.13, 0.055, 0.012), C_BRASS, 0.0, MAT_METAL)
-            m.box(v3(lx, ly + 0.035, 0.268), v3(0.11, 0.04, 0.006), C_LABEL, 0.0, MAT_PAPER)
-            m.torus(v3(lx, ly - 0.045, 0.265), 0.028, 0.007, 10, 5, 0.0, 0.4, 0.0, C_BRASS, 0.0, MAT_METAL)
+            p.box(mut m, lx, ly, 0.245, 0.225, 0.18, 0.02, col_shelf_dark(), opt_wood())
+            p.box(mut m, lx, ly + 0.035, 0.26, 0.13, 0.055, 0.012, col_brass(), opt_metal())
+            p.box(mut m, lx, ly + 0.035, 0.268, 0.11, 0.04, 0.006, col_label(), opt_paper())
+            p.torus(mut m, lx, ly - 0.045, 0.265, 0.028, 0.007, col_brass(),
+                Opt { mat: MAT_METAL, pitch: 0.4, seg: 10, tube: 5, ..Opt {} })
+            c_idx += 1
         }
+        r += 1
     }
-    m.back(was)
 }
 
-pub fn ladder(mut m: Mesh, x: f32, z: f32, yaw: f32) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    m.rod(v3(-0.24, 0.0, 0.55), v3(-0.24, 2.9, 0.02), 0.032, 0.032, 10, C_SHELF_WOOD, 0.0, MAT_WOOD)
-    m.rod(v3(0.24, 0.0, 0.55), v3(0.24, 2.9, 0.02), 0.032, 0.032, 10, C_SHELF_WOOD, 0.0, MAT_WOOD)
-    for i in 0u64..9u64 {
+pub fn piece_ladder(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    // Leaning against the shelves: rails + rungs, top hooks.
+    let si: i64 = 0
+    while si < 2 {
+        let s = if si == 0 { -1.0 } else { 1.0 }
+        p.rod(mut m, v3(s * 0.24, 0.0, 0.55), v3(s * 0.24, 2.9, 0.02), 0.032, 0.032, col_shelf_wood(), opt_wood())
+        p.torus(mut m, s * 0.24, 2.94, 0.0, 0.06, 0.014, col_iron(), Opt { mat: MAT_METAL, yaw: PI * 0.5, ..Opt {} })
+        si += 1
+    }
+    let i: i64 = 0
+    while i < 9 {
         let t = i.to_f32() / 8.0
         let y = 0.28 + t * 2.45
         let zz = 0.55 - t * 0.48
-        m.rod(v3(-0.24, y, zz), v3(0.24, y, zz), 0.022, 0.022, 10, C_SHELF_DARK, 0.0, MAT_WOOD)
+        p.rod(mut m, v3(-0.24, y, zz), v3(0.24, y, zz), 0.022, 0.022, col_shelf_dark(), opt_wood())
+        i += 1
     }
-    m.torus(v3(-0.24, 2.94, 0.0), 0.06, 0.014, 14, 6, PI * 0.5, 0.0, 0.0, C_IRON, 0.0, MAT_METAL)
-    m.torus(v3(0.24, 2.94, 0.0), 0.06, 0.014, 14, 6, PI * 0.5, 0.0, 0.0, C_IRON, 0.0, MAT_METAL)
-    m.back(was)
 }
 
-pub fn cart(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    let ys: [f32; 2] = [0.28, 0.82]
-    for yi in 0u64..2u64 {
-        let ly = ys[yi]
-        m.box(v3(0.0, ly, 0.0), v3(0.95, 0.04, 0.55), C_STEEL, 0.0, MAT_METAL)
-        m.box(v3(0.0, ly + 0.07, 0.27), v3(0.95, 0.10, 0.025), C_STEEL_DARK, 0.0, MAT_METAL)
-        m.box(v3(0.0, ly + 0.07, -0.27), v3(0.95, 0.10, 0.025), C_STEEL_DARK, 0.0, MAT_METAL)
+pub fn piece_cart(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    let yi: i64 = 0
+    while yi < 2 {
+        let ly = if yi == 0 { 0.28 } else { 0.82 }
+        p.box(mut m, 0.0, ly, 0.0, 0.95, 0.04, 0.55, col_steel(), opt_metal())
+        p.box(mut m, 0.0, ly + 0.07, 0.27, 0.95, 0.10, 0.025, col_steel_dark(), opt_metal())
+        p.box(mut m, 0.0, ly + 0.07, -0.27, 0.95, 0.10, 0.025, col_steel_dark(), opt_metal())
+        yi += 1
     }
-    let signs: [f32; 2] = [-1.0, 1.0]
-    for si in 0u64..2u64 {
-        for sj in 0u64..2u64 {
-            let sx = signs[si]
-            let sz = signs[sj]
-            m.cyl(v3(sx * 0.43, 0.55, sz * 0.23), 0.02, 0.02, 0.85, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-            m.torus(v3(sx * 0.43, 0.09, sz * 0.23), 0.085, 0.028, 14, 6, PI * 0.5, 0.0, 0.0, C_IRON, 0.0, MAT_METAL)
+    let xi: i64 = 0
+    while xi < 2 {
+        let sx = if xi == 0 { -1.0 } else { 1.0 }
+        let zi: i64 = 0
+        while zi < 2 {
+            let sz = if zi == 0 { -1.0 } else { 1.0 }
+            p.cyl(mut m, sx * 0.43, 0.55, sz * 0.23, 0.02, 0.85, col_steel_dark(), opt_metal())
+            p.torus(mut m, sx * 0.43, 0.09, sz * 0.23, 0.085, 0.028, col_iron(), Opt { mat: MAT_METAL, yaw: PI * 0.5, ..Opt {} })
+            zi += 1
         }
+        xi += 1
     }
-    m.rod(v3(-0.55, 0.95, -0.23), v3(-0.55, 0.95, 0.23), 0.018, 0.018, 10, C_STEEL_DARK, 0.0, MAT_METAL)
-    let bx: f32 = -0.38
-    for i in 0u64..6u64 {
-        let w = 0.06 + hash2(seed + i.to_f32(), 1.0) * 0.05
-        m.box(v3(bx + w * 0.5, 1.02, 0.0), v3(w, 0.36, 0.26), book_color(i), 0.0, MAT_CLOTH)
+    p.rod(mut m, v3(-0.55, 0.95, -0.23), v3(-0.55, 0.95, 0.23), 0.018, 0.018, col_steel_dark(), opt_metal())
+    // Books riding on the cart.
+    let bx = -0.38
+    let i: i64 = 0
+    while i < 6 {
+        let w = 0.06 + hashf(seed + i.to_f32(), 1.0, 0.0) * 0.05
+        p.box(mut m, bx + w / 2.0, 1.02, 0.0, w, 0.36, 0.26, book_color((i % 8).to_u64()), opt_cloth())
         bx += w + 0.01
+        i += 1
     }
-    m.box(v3(0.15, 0.42, 0.0), v3(0.5, 0.24, 0.38), box_color(0), 0.0, MAT_PAPER)
-    m.back(was)
+    p.box(mut m, 0.15, 0.42, 0.0, 0.5, 0.24, 0.38, box_color(0), opt_paper())
 }
 
-pub fn radiator(mut m: Mesh, x: f32, z: f32, yaw: f32) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    for i in 0u64..9u64 {
+pub fn piece_radiator(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    let i: i64 = 0
+    while i < 9 {
         let lx = -0.56 + i.to_f32() * 0.14
-        m.cyl(v3(lx, 0.45, 0.0), 0.055, 0.055, 0.72, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-        m.cyl(v3(lx, 0.83, 0.0), 0.055, 0.055, 0.06, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-        m.cyl(v3(lx, 0.07, 0.0), 0.055, 0.055, 0.06, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+        p.cyl(mut m, lx, 0.45, 0.0, 0.055, 0.72, col_steel_dark(), Opt { mat: MAT_METAL, seg: 10, ..Opt {} })
+        p.cyl(mut m, lx, 0.83, 0.0, 0.055, 0.06, col_steel_dark(), Opt { mat: MAT_METAL, seg: 10, ..Opt {} })
+        p.cyl(mut m, lx, 0.07, 0.0, 0.055, 0.06, col_steel_dark(), Opt { mat: MAT_METAL, seg: 10, ..Opt {} })
+        i += 1
     }
-    m.rod(v3(-0.68, 0.78, 0.0), v3(0.68, 0.78, 0.0), 0.035, 0.035, 10, C_STEEL_DARK, 0.0, MAT_METAL)
-    m.rod(v3(-0.68, 0.12, 0.0), v3(0.68, 0.12, 0.0), 0.035, 0.035, 10, C_STEEL_DARK, 0.0, MAT_METAL)
-    m.cyl(v3(0.78, 0.30, 0.0), 0.03, 0.03, 0.6, 10, C_STEEL, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    m.torus(v3(0.78, 0.66, 0.0), 0.09, 0.016, 14, 6, 0.0, PI * 0.5, 0.0, C_RED, 0.0, MAT_METAL)
-    m.back(was)
+    p.rod(mut m, v3(-0.68, 0.78, 0.0), v3(0.68, 0.78, 0.0), 0.035, 0.035, col_steel_dark(), opt_metal())
+    p.rod(mut m, v3(-0.68, 0.12, 0.0), v3(0.68, 0.12, 0.0), 0.035, 0.035, col_steel_dark(), opt_metal())
+    p.cyl(mut m, 0.78, 0.30, 0.0, 0.03, 0.6, col_steel(), opt_metal())
+    // Valve wheel.
+    p.torus(mut m, 0.78, 0.66, 0.0, 0.09, 0.016, col_red(), Opt { mat: MAT_METAL, pitch: PI * 0.5, ..Opt {} })
 }
 
-pub fn wall_clock(mut m: Mesh, x: f32, z: f32, yaw: f32) {
-    let was = m.stand(v3(x, 2.35, z), yaw)
-    m.cyl(v3(0.0, 0.0, 0.0), 0.34, 0.34, 0.07, 24, C_SHELF_DARK, 0.0, PI * 0.5, 0.0, 0.0, MAT_WOOD, true)
-    m.disc(v3(0.0, 0.0, 0.04), 0.30, 20, 0.0, 0.0, 0.0, C_PAPER, 0.0, MAT_PAPER)
-    for i in 0u64..12u64 {
+pub fn piece_wall_clock(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer_y(x, 2.35, z, yaw)
+    p.cyl(mut m, 0.0, 0.0, 0.0, 0.34, 0.07, col_shelf_dark(), Opt { mat: MAT_WOOD, pitch: PI * 0.5, seg: 24, ..Opt {} })
+    p.disc(mut m, 0.0, 0.0, 0.04, 0.30, col_paper(), opt_paper())
+    let i: i64 = 0
+    while i < 12 {
         let a = i.to_f32() / 12.0 * TAU
-        let h: f32 = if i % 3 == 0 { 0.055 } else { 0.03 }
-        m.box_r(v3(sinf(a) * 0.25, cosf(a) * 0.25, 0.045), v3(0.018, h, 0.008), C_IRON, 0.0, 0.0, -a, 0.0, MAT_PLAIN, false)
+        let th = if i % 3 == 0 { 0.055 } else { 0.03 }
+        p.box(mut m, sinf(a) * 0.25, cosf(a) * 0.25, 0.045, 0.018, th, 0.008, col_iron(), Opt { mat: MAT_PLAIN, roll: -a, ..Opt {} })
+        i += 1
     }
-    m.box_r(v3(0.045, 0.07, 0.05), v3(0.02, 0.17, 0.008), C_IRON, 0.0, 0.0, -0.9, 0.0, MAT_PLAIN, false)
-    m.box_r(v3(-0.07, 0.03, 0.05), v3(0.014, 0.24, 0.008), C_IRON, 0.0, 0.0, 1.25, 0.0, MAT_PLAIN, false)
-    m.cyl(v3(0.0, 0.0, 0.055), 0.02, 0.02, 0.02, 12, C_BRASS, 0.0, PI * 0.5, 0.0, 0.0, MAT_METAL, true)
-    m.back(was)
+    // Hands, stopped.
+    p.box(mut m, 0.045, 0.07, 0.05, 0.02, 0.17, 0.008, col_iron(), Opt { mat: MAT_PLAIN, roll: -0.9, ..Opt {} })
+    p.box(mut m, -0.07, 0.03, 0.05, 0.014, 0.24, 0.008, col_iron(), Opt { mat: MAT_PLAIN, roll: 1.25, ..Opt {} })
+    p.cyl(mut m, 0.0, 0.0, 0.055, 0.02, 0.02, col_brass(), Opt { mat: MAT_METAL, pitch: PI * 0.5, ..Opt {} })
 }
 
-pub fn notice_board(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
-    let was = m.stand(v3(x, 1.75, z), yaw)
-    m.box(v3(0.0, 0.0, 0.0), v3(1.15, 0.85, 0.05), C_SHELF_DARK, 0.0, MAT_WOOD)
-    m.box(v3(0.0, 0.0, 0.03), v3(1.03, 0.73, 0.02), C_CORK, 0.0, MAT_CLOTH)
-    for i in 0u64..7u64 {
-        let lx = -0.38 + (i % 3).to_f32() * 0.36 + (hash2(seed + i.to_f32(), 2.0) - 0.5) * 0.06
+pub fn piece_notice_board(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer_y(x, 1.75, z, yaw)
+    p.box(mut m, 0.0, 0.0, 0.0, 1.15, 0.85, 0.05, col_shelf_dark(), opt_wood())
+    p.box(mut m, 0.0, 0.0, 0.03, 1.03, 0.73, 0.02, col(0.30, 0.24, 0.16), opt_cloth())
+    let i: i64 = 0
+    while i < 7 {
+        let lx = -0.38 + (i % 3).to_f32() * 0.36 + (hashf(seed + i.to_f32(), 2.0, 0.0) - 0.5) * 0.06
         let ly = 0.18 - (i / 3).to_f32() * 0.34
-        m.box_r(v3(lx, ly, 0.05), v3(0.24, 0.30, 0.008), C_PAPER, 0.0, 0.0, (hash2(seed + i.to_f32(), 3.0) - 0.5) * 0.16, 0.0, MAT_PAPER, false)
-        m.ellipsoid(v3(lx, ly + 0.13, 0.06), 0.014, 0.014, 0.014, 8, 5, 0.0, 0.0, 0.0, C_RED, 0.0, MAT_PLAIN)
+        let tilt = (hashf(seed + i.to_f32(), 3.0, 0.0) - 0.5) * 0.16
+        p.box(mut m, lx, ly, 0.05, 0.24, 0.30, 0.008, col_paper(), Opt { mat: MAT_PAPER, roll: tilt, ..Opt {} })
+        p.ellipsoid(mut m, lx, ly + 0.13, 0.06, 0.014, 0.014, 0.014, col_red(), opt_plain())
+        i += 1
     }
-    m.back(was)
 }
 
-pub fn extinguisher(mut m: Mesh, x: f32, z: f32, yaw: f32) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    let prof: [f32; 12] = [0.001, 0.0, 0.085, 0.01, 0.095, 0.10, 0.095, 0.42, 0.07, 0.52, 0.03, 0.56]
-    m.lathe(v3(0.0, 0.0, 0.0), prof, 14, 1.0, 1.0, 0.0, 0.0, 0.0, C_RED, 0.0, MAT_METAL)
-    m.box(v3(0.0, 0.26, 0.096), v3(0.11, 0.18, 0.008), C_LABEL, 0.0, MAT_PAPER)
-    m.cyl(v3(0.0, 0.60, 0.0), 0.025, 0.025, 0.09, 10, C_BRASS, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    m.box_r(v3(0.0, 0.66, 0.0), v3(0.20, 0.025, 0.04), C_IRON, 0.0, 0.0, 0.12, 0.0, MAT_METAL, false)
-    m.rod(v3(0.03, 0.62, 0.0), v3(0.16, 0.48, 0.05), 0.016, 0.016, 10, C_IRON, 0.0, MAT_METAL)
-    m.rod(v3(0.16, 0.48, 0.05), v3(0.15, 0.30, 0.07), 0.016, 0.022, 10, C_IRON, 0.0, MAT_METAL)
-    m.back(was)
+pub fn piece_extinguisher(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    p.lathe(mut m, 0.0, 0.0, 0.0,
+        [0.001, 0.0, 0.085, 0.01, 0.095, 0.10, 0.095, 0.42, 0.07, 0.52, 0.03, 0.56],
+        col_red(), opt_metal())
+    p.box(mut m, 0.0, 0.26, 0.096, 0.11, 0.18, 0.008, col_label(), opt_paper())
+    p.cyl(mut m, 0.0, 0.60, 0.0, 0.025, 0.09, col_brass(), opt_metal())
+    p.box(mut m, 0.0, 0.66, 0.0, 0.20, 0.025, 0.04, col_iron(), Opt { mat: MAT_METAL, roll: 0.12, ..Opt {} })
+    p.rod(mut m, v3(0.03, 0.62, 0.0), v3(0.16, 0.48, 0.05), 0.016, 0.016, col_iron(), opt_metal())
+    p.rod(mut m, v3(0.16, 0.48, 0.05), v3(0.15, 0.30, 0.07), 0.016, 0.022, col_iron(), opt_metal())
 }
 
-pub fn paper_pile(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
-    let was = m.stand(v3(x, 0.0, z), yaw)
-    for i in 0u64..5u64 {
-        let fi = i.to_f32()
-        m.box_r(
-            v3((hash2(seed + fi, 4.0) - 0.5) * 0.08, 0.012 + fi * 0.014, (hash2(seed + fi, 5.0) - 0.5) * 0.08),
-            v3(0.44, 0.012, 0.32),
-            C_PAPER,
-            (hash2(seed + fi, 6.0) - 0.5) * 0.7, 0.0, 0.0,
-            0.0, MAT_PAPER, false
-        )
+pub fn piece_paper_pile(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let p = placer(x, z, yaw)
+    let i: i64 = 0
+    while i < 5 {
+        let lx = (hashf(seed + i.to_f32(), 4.0, 0.0) - 0.5) * 0.08
+        let ly = 0.012 + i.to_f32() * 0.014
+        let lz = (hashf(seed + i.to_f32(), 5.0, 0.0) - 0.5) * 0.08
+        let ry = (hashf(seed + i.to_f32(), 6.0, 0.0) - 0.5) * 0.7
+        p.box(mut m, lx, ly, lz, 0.44, 0.012, 0.32, col_paper(), Opt { mat: MAT_PAPER, yaw: ry, ..Opt {} })
+        i += 1
     }
-    m.box_r(v3(0.05, 0.10, 0.0), v3(0.36, 0.06, 0.28), book_color(2), 0.4, 0.0, 0.0, 0.0, MAT_CLOTH, false)
-    m.back(was)
+    p.box(mut m, 0.05, 0.10, 0.0, 0.36, 0.06, 0.28, book_color(2), Opt { mat: MAT_CLOTH, yaw: 0.4, ..Opt {} })
 }
 
-pub fn hanging_lamp(mut m: Mesh, x: f32, z: f32, lit: bool, mut lamps: Vec<Lamp>) {
-    m.cyl(v3(x, 3.05, z), 0.014, 0.014, 0.5, 10, C_IRON, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    let prof: [f32; 10] = [0.03, 0.20, 0.06, 0.14, 0.20, 0.02, 0.26, -0.04, 0.27, -0.07]
-    m.lathe(v3(x, 2.62, z), prof, 18, 1.0, 1.0, 0.0, 0.0, 0.0, C_LAMP_SHADE, 0.0, MAT_METAL)
-    m.ellipsoid(v3(x, 2.56, z), 0.055, 0.07, 0.055, 10, 7, 0.0, 0.0, 0.0, C_BULB, if lit { 1.3 } else { 0.02 }, MAT_PLAIN)
+/// Ceiling pendant. lit fixtures register a kind-0 Lamp for the host.
+pub fn piece_hanging_lamp(mut m: Mesh, x: f32, z: f32, lit: bool, mut lamps: Vec<Lamp>) {
+    m.cyl(x, 3.05, z, 0.014, 0.5, col_iron(), opt_metal())
+    m.lathe(x, 2.62, z,
+        [0.03, 0.20, 0.06, 0.14, 0.20, 0.02, 0.26, -0.04, 0.27, -0.07],
+        col(0.16, 0.27, 0.21), Opt { mat: MAT_METAL, seg: 18, ..Opt {} })
+    let bulb_em = if lit { 1.3 } else { 0.02 }
+    m.ellipsoid(x, 2.56, z, 0.055, 0.07, 0.055, col(1.0, 0.85, 0.6), Opt { mat: MAT_PLAIN, em: bulb_em, ..Opt {} })
     if lit { lamps.push(Lamp { x, y: 2.52, z, kind: 0 }) }
 }
 
-// ---- reusable dynamic prop parts (moved/pulsed via M4 in frame.blood) -------
+// ---- dynamic props: local space, origin at ground centre, facing +Z ------
 
-pub fn make_file_cabinet_parts(mut m: Mesh) -> (Part, Part) {
-    m.begin()
-    m.box(v3(0.0, 0.75, 0.0), v3(1.05, 1.5, 0.58), C_STEEL, 0.0, MAT_METAL)
-    m.box(v3(0.0, 1.53, 0.0), v3(1.12, 0.06, 0.64), C_STEEL_DARK, 0.0, MAT_METAL)
-    m.box(v3(0.0, 0.05, 0.0), v3(1.10, 0.10, 0.62), C_STEEL_DARK, 0.0, MAT_METAL)
-    for i in 0u64..4u64 {
+/// File cabinet with the glowing drawer pulled open. Drawer emissive is
+/// fixed at 0.85; the pulse is applied by the draw glow multiplier.
+pub fn piece_file_cabinet(mut m: Mesh) {
+    let p = placer(0.0, 0.0, 0.0)
+    p.box(mut m, 0.0, 0.75, 0.0, 1.05, 1.5, 0.58, col_steel(), opt_metal())
+    p.box(mut m, 0.0, 1.53, 0.0, 1.12, 0.06, 0.64, col_steel_dark(), opt_metal())
+    p.box(mut m, 0.0, 0.05, 0.0, 1.10, 0.10, 0.62, col_steel_dark(), opt_metal())
+    let i: i64 = 0
+    while i < 4 {
         let ly = 0.28 + i.to_f32() * 0.34
         if i == 2 {
-            m.box(v3(0.0, ly, 0.42), v3(0.92, 0.28, 0.30), C_STEEL_DARK, 0.0, MAT_METAL)
-            m.box_r(v3(-0.12, ly + 0.24, 0.38), v3(0.34, 0.16, 0.03), C_PAPER, 0.0, -0.35, 0.0, 0.0, MAT_PAPER, false)
-            m.box_r(v3(0.14, ly + 0.22, 0.42), v3(0.30, 0.13, 0.03), v3(0.55, 0.42, 0.24), 0.15, -0.2, 0.0, 0.0, MAT_PAPER, false)
-            m.rod(v3(-0.18, ly, 0.63), v3(0.18, ly, 0.63), 0.016, 0.016, 10, C_IRON, 0.0, MAT_METAL)
+            // The glowing drawer, pulled open, folder inside.
+            p.box(mut m, 0.0, ly, 0.42, 0.92, 0.28, 0.30, col_steel_dark(), opt_metal())
+            p.box(mut m, 0.0, ly + 0.02, 0.58, 0.98, 0.30, 0.04, col_amber(), Opt { mat: MAT_METAL, em: 0.85, ..Opt {} })
+            p.box(mut m, 0.0, ly + 0.16, 0.40, 0.70, 0.05, 0.34, col_amber(), Opt { mat: MAT_PAPER, em: 0.68, ..Opt {} })
+            p.box(mut m, -0.12, ly + 0.24, 0.38, 0.34, 0.16, 0.03, col_paper(), Opt { mat: MAT_PAPER, pitch: -0.35, ..Opt {} })
+            p.box(mut m, 0.14, ly + 0.22, 0.42, 0.30, 0.13, 0.03, col(0.55, 0.42, 0.24), Opt { mat: MAT_PAPER, pitch: -0.2, yaw: 0.15, ..Opt {} })
+            p.rod(mut m, v3(-0.18, ly, 0.63), v3(0.18, ly, 0.63), 0.016, 0.016, col_iron(), opt_metal())
         } else {
-            m.box(v3(0.0, ly, 0.30), v3(0.94, 0.29, 0.03), C_STEEL_DARK, 0.0, MAT_METAL)
-            m.box(v3(0.0, ly + 0.07, 0.325), v3(0.30, 0.09, 0.012), C_BRASS, 0.0, MAT_METAL)
-            m.box(v3(0.0, ly + 0.07, 0.333), v3(0.26, 0.065, 0.006), C_LABEL, 0.0, MAT_PAPER)
-            m.rod(v3(-0.18, ly - 0.06, 0.34), v3(0.18, ly - 0.06, 0.34), 0.014, 0.014, 10, C_STEEL, 0.0, MAT_METAL)
+            p.box(mut m, 0.0, ly, 0.30, 0.94, 0.29, 0.03, col_steel_dark(), opt_metal())
+            p.box(mut m, 0.0, ly + 0.07, 0.325, 0.30, 0.09, 0.012, col_brass(), opt_metal())
+            p.box(mut m, 0.0, ly + 0.07, 0.333, 0.26, 0.065, 0.006, col_label(), opt_paper())
+            p.rod(mut m, v3(-0.18, ly - 0.06, 0.34), v3(0.18, ly - 0.06, 0.34), 0.014, 0.014, col_steel(), opt_metal())
         }
+        i += 1
     }
-    m.box_r(v3(-0.18, 1.72, 0.0), v3(0.62, 0.32, 0.44), box_color(1), 0.12, 0.0, 0.0, 0.0, MAT_PAPER, false)
-    m.box_r(v3(-0.18, 1.90, 0.0), v3(0.66, 0.05, 0.48), C_SHELF_DARK, 0.12, 0.0, 0.0, 0.0, MAT_PAPER, false)
-    let body = m.end()
-
-    m.begin()
-    let ly2: f32 = 0.28 + 2.0 * 0.34
-    m.box(v3(0.0, ly2 + 0.02, 0.58), v3(0.98, 0.30, 0.04), C_AMBER, 1.0, MAT_METAL)
-    m.box(v3(0.0, ly2 + 0.16, 0.40), v3(0.70, 0.05, 0.34), C_AMBER, 0.8, MAT_PAPER)
-    let drawer = m.end()
-    (body, drawer)
+    // Archive box left on top.
+    p.box(mut m, -0.18, 1.72, 0.0, 0.62, 0.32, 0.44, box_color(1), Opt { mat: MAT_PAPER, yaw: 0.12, ..Opt {} })
+    p.box(mut m, -0.18, 1.90, 0.0, 0.66, 0.05, 0.48, col_shelf_dark(), Opt { mat: MAT_PAPER, yaw: 0.12, ..Opt {} })
 }
 
-pub fn make_battery_parts(mut m: Mesh) -> (Part, Part) {
-    m.begin()
-    m.cyl(v3(0.0, 0.03, 0.0), 0.30, 0.30, 0.05, 18, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    let prof: [f32; 12] = [0.001, 0.0, 0.13, 0.01, 0.145, 0.08, 0.145, 0.44, 0.12, 0.52, 0.06, 0.56]
-    m.lathe(v3(0.0, 0.06, 0.0), prof, 18, 1.0, 1.0, 0.0, 0.0, 0.0, C_BATT_BODY, 0.0, MAT_METAL)
-    m.box(v3(0.0, 0.20, 0.148), v3(0.14, 0.16, 0.008), C_LABEL, 0.0, MAT_PAPER)
-    m.cyl(v3(0.0, 0.66, 0.0), 0.055, 0.055, 0.07, 12, C_BRASS, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    m.cyl(v3(0.0, 0.72, 0.0), 0.03, 0.03, 0.05, 12, C_STEEL, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
-    let body = m.end()
-
-    m.begin()
-    m.torus(v3(0.0, 0.07, 0.0), 0.26, 0.018, 14, 6, 0.0, PI * 0.5, 0.0, C_BATT_GLOW, 0.85, MAT_PLAIN)
-    m.cyl(v3(0.0, 0.34, 0.0), 0.15, 0.15, 0.20, 18, C_BATT_GLOW, 0.0, 0.0, 0.0, 0.65, MAT_METAL, true)
-    let glow = m.end()
-    (body, glow)
+/// Battery pickup. Origin at ground centre (plinth sits on y=0); the
+/// bob and spin that models.js baked in are left to the draw transform.
+pub fn piece_battery(mut m: Mesh) {
+    let p = placer(0.0, 0.0, 0.0)
+    p.cyl(mut m, 0.0, 0.03, 0.0, 0.30, 0.05, col_steel_dark(), Opt { mat: MAT_METAL, seg: 18, ..Opt {} })
+    // Glowing base halo.
+    p.torus(mut m, 0.0, 0.07, 0.0, 0.26, 0.018, col(0.2, 0.9, 0.35), Opt { mat: MAT_PLAIN, em: 0.8, pitch: PI * 0.5, ..Opt {} })
+    p.lathe(mut m, 0.0, 0.06, 0.0,
+        [0.001, 0.0, 0.13, 0.01, 0.145, 0.08, 0.145, 0.44, 0.12, 0.52, 0.06, 0.56],
+        col(0.16, 0.42, 0.20), Opt { mat: MAT_METAL, seg: 18, ..Opt {} })
+    // Charge band.
+    p.cyl(mut m, 0.0, 0.34, 0.0, 0.15, 0.20, col(0.2, 0.9, 0.35), Opt { mat: MAT_METAL, em: 0.55, seg: 18, ..Opt {} })
+    p.box(mut m, 0.0, 0.20, 0.148, 0.14, 0.16, 0.008, col_label(), opt_paper())
+    p.cyl(mut m, 0.0, 0.66, 0.0, 0.055, 0.07, col_brass(), opt_metal())
+    p.cyl(mut m, 0.0, 0.72, 0.0, 0.03, 0.05, col_steel(), opt_metal())
 }
 
-pub fn make_exit_parts(mut m: Mesh) -> (Part, Part) {
-    let signs: [f32; 2] = [-1.0, 1.0]
-    m.begin()
-    for si in 0u64..2u64 {
-        let s = signs[si]
-        m.box(v3(s * 0.92, 1.35, 0.0), v3(0.18, 2.7, 0.30), C_STEEL_DARK, 0.0, MAT_METAL)
-        m.box(v3(s * 1.04, 1.35, 0.02), v3(0.10, 2.82, 0.34), C_SHELF_DARK, 0.0, MAT_WOOD)
+/// Exit door frame with stepped architrave and threshold. No leaves,
+/// no EXIT sign: those are separate Parts so they can swing / glow.
+pub fn piece_door_frame(mut m: Mesh) {
+    let p = placer(0.0, 0.0, 0.0)
+    let si: i64 = 0
+    while si < 2 {
+        let s = if si == 0 { -1.0 } else { 1.0 }
+        p.box(mut m, s * 0.92, 1.35, 0.0, 0.18, 2.7, 0.30, col_steel_dark(), opt_metal())
+        p.box(mut m, s * 1.04, 1.35, 0.02, 0.10, 2.82, 0.34, col_shelf_dark(), opt_wood())
+        si += 1
     }
-    m.box(v3(0.0, 2.78, 0.0), v3(2.02, 0.20, 0.30), C_STEEL_DARK, 0.0, MAT_METAL)
-    m.box(v3(0.0, 2.94, 0.02), v3(2.18, 0.12, 0.34), C_SHELF_DARK, 0.0, MAT_WOOD)
-    for si in 0u64..2u64 {
-        let s = signs[si]
-        m.box(v3(s * 0.42, 1.32, 0.0), v3(0.80, 2.58, 0.10), C_EXIT_DOOR, 0.0, MAT_METAL)
-        let pys: [f32; 3] = [0.62, 1.42, 2.12]
-        for pi in 0u64..3u64 {
-            let py = pys[pi]
-            let ph: f32 = if pi == 1 { 0.62 } else { 0.52 }
-            m.box(v3(s * 0.42, py, 0.055), v3(0.58, ph, 0.02), C_EXIT_RECESS, 0.0, MAT_METAL)
-            m.box(v3(s * 0.42, py, 0.07), v3(0.46, ph - 0.14, 0.015), C_EXIT_PANEL, 0.0, MAT_METAL)
-        }
-        m.rod(v3(s * 0.10, 1.08, 0.14), v3(s * 0.74, 1.08, 0.14), 0.024, 0.024, 10, C_STEEL, 0.0, MAT_METAL)
-        m.rod(v3(s * 0.12, 1.08, 0.06), v3(s * 0.12, 1.08, 0.14), 0.018, 0.018, 10, C_STEEL_DARK, 0.0, MAT_METAL)
-        m.rod(v3(s * 0.72, 1.08, 0.06), v3(s * 0.72, 1.08, 0.14), 0.018, 0.018, 10, C_STEEL_DARK, 0.0, MAT_METAL)
-    }
-    m.box(v3(0.0, 0.04, 0.10), v3(1.9, 0.08, 0.42), C_STEEL_DARK, 0.0, MAT_METAL)
-    m.box(v3(0.0, 3.10, 0.10), v3(1.15, 0.34, 0.14), C_IRON, 0.0, MAT_METAL)
-    for i in 0u64..4u64 {
-        m.box(v3(-0.36 + i.to_f32() * 0.17, 3.10, 0.195), v3(0.09, 0.16, 0.008), C_EXIT_INK, 0.0, MAT_PLAIN)
-    }
-    m.box(v3(0.38, 3.10, 0.195), v3(0.22, 0.05, 0.008), C_EXIT_INK, 0.0, MAT_PLAIN)
-    m.box_r(v3(0.44, 3.15, 0.195), v3(0.14, 0.05, 0.008), C_EXIT_INK, 0.0, 0.0, -0.7, 0.0, MAT_PLAIN, false)
-    m.box_r(v3(0.44, 3.05, 0.195), v3(0.14, 0.05, 0.008), C_EXIT_INK, 0.0, 0.0, 0.7, 0.0, MAT_PLAIN, false)
-    let frame = m.end()
+    p.box(mut m, 0.0, 2.78, 0.0, 2.02, 0.20, 0.30, col_steel_dark(), opt_metal())
+    p.box(mut m, 0.0, 2.94, 0.02, 2.18, 0.12, 0.34, col_shelf_dark(), opt_wood())
+    p.box(mut m, 0.0, 0.04, 0.10, 1.9, 0.08, 0.42, col_steel_dark(), opt_metal())
+}
 
-    m.begin()
-    m.box(v3(0.0, 3.10, 0.18), v3(1.05, 0.26, 0.02), C_EXIT_SIGN, 1.0, MAT_PLAIN)
-    for si in 0u64..2u64 {
-        let s = signs[si]
-        m.box(v3(s * 0.42, 2.12, 0.085), v3(0.34, 0.38, 0.012), C_EXIT_GLASS, 0.45, MAT_METAL)
+/// One door leaf. Hinge at the origin; side = 1 extends the 0.8 m leaf
+/// toward +x, side = -1 toward -x. Place the left leaf at hinge
+/// (-0.82, 0, 0) with side 1 and the right leaf at (0.82, 0, 0) with
+/// side -1 (door-local), then rotate about the hinge to swing.
+pub fn piece_door_leaf(mut m: Mesh, side: f32) {
+    let p = placer(0.0, 0.0, 0.0)
+    let cx = side * 0.40
+    p.box(mut m, cx, 1.32, 0.0, 0.80, 2.58, 0.10, col(0.14, 0.20, 0.16), opt_metal())
+    // Recessed panels.
+    let pi: i64 = 0
+    while pi < 3 {
+        let py = if pi == 0 { 0.62 } else if pi == 1 { 1.42 } else { 2.12 }
+        let ph = if pi == 1 { 0.62 } else { 0.52 }
+        p.box(mut m, cx, py, 0.055, 0.58, ph, 0.02, col(0.10, 0.15, 0.12), opt_metal())
+        p.box(mut m, cx, py, 0.07, 0.46, ph - 0.14, 0.015, col(0.16, 0.23, 0.18), opt_metal())
+        pi += 1
     }
-    let glow = m.end()
-    (frame, glow)
+    // Push bar + mounts.
+    p.rod(mut m, v3(side * 0.08, 1.08, 0.14), v3(side * 0.72, 1.08, 0.14), 0.024, 0.024, col_steel(), opt_metal())
+    p.rod(mut m, v3(side * 0.10, 1.08, 0.06), v3(side * 0.10, 1.08, 0.14), 0.018, 0.018, col_steel_dark(), opt_metal())
+    p.rod(mut m, v3(side * 0.70, 1.08, 0.06), v3(side * 0.70, 1.08, 0.14), 0.018, 0.018, col_steel_dark(), opt_metal())
+    // Small wired-glass window, faint light behind it.
+    p.box(mut m, cx, 2.12, 0.085, 0.34, 0.38, 0.012, col(0.35, 0.5, 0.4), Opt { mat: MAT_METAL, em: 0.35, ..Opt {} })
+}
+
+/// EXIT sign in door-local coordinates (housing centred y=3.12, z=0.10),
+/// so it takes the same placement transform as the door frame. The
+/// glowing face has emissive 1.0; brightness is the draw glow.
+pub fn piece_exit_sign(mut m: Mesh) {
+    let p = placer(0.0, 0.0, 0.0)
+    p.box(mut m, 0.0, 3.12, 0.10, 1.15, 0.34, 0.14, col_iron(), opt_metal())
+    p.box(mut m, 0.0, 3.12, 0.18, 1.05, 0.26, 0.02, col(0.2, 1.0, 0.45), Opt { mat: MAT_PLAIN, em: 1.0, ..Opt {} })
+    // Letter bars and arrow, dark against the glow.
+    let dark = col(0.02, 0.10, 0.04)
+    let i: i64 = 0
+    while i < 4 {
+        p.box(mut m, -0.36 + i.to_f32() * 0.17, 3.12, 0.195, 0.09, 0.16, 0.008, dark, opt_plain())
+        i += 1
+    }
+    p.box(mut m, 0.38, 3.12, 0.195, 0.22, 0.05, 0.008, dark, opt_plain())
+    p.box(mut m, 0.44, 3.17, 0.195, 0.14, 0.05, 0.008, dark, Opt { mat: MAT_PLAIN, roll: -0.7, ..Opt {} })
+    p.box(mut m, 0.44, 3.07, 0.195, 0.14, 0.05, 0.008, dark, Opt { mat: MAT_PLAIN, roll: 0.7, ..Opt {} })
+}
+
+// ---- the thing: 10 articulated parts ---------------------------------------
+// Local space, monster facing +Z, ground y=0. Hips and torso are built
+// in whole-body coordinates (pivot at the ground origin; animate by
+// translating/tilting the whole Part). Limb parts have their pivot at
+// the joint origin and extend toward -Y, so the draw code rotates them
+// about the shoulder/elbow/hip/knee. Facing +Z, the monster's left is
+// +X: _L parts are the +X side, _R the -X side. Rest joint positions
+// (whole-body): shoulder (+-0.44, 2.52, 0.06), elbow (+-0.58, 1.78, 0),
+// hip (+-0.17, 1.30, 0), knee (+-0.22, 0.72, 0).
+
+pub const MON_HIPS: u64 = 0
+pub const MON_TORSO: u64 = 1
+pub const MON_UARM_L: u64 = 2
+pub const MON_FARM_L: u64 = 3
+pub const MON_UARM_R: u64 = 4
+pub const MON_FARM_R: u64 = 5
+pub const MON_THIGH_L: u64 = 6
+pub const MON_SHIN_L: u64 = 7
+pub const MON_THIGH_R: u64 = 8
+pub const MON_SHIN_R: u64 = 9
+
+priv fn mon_skin() -> Col { col(0.030, 0.028, 0.034) }
+priv fn mon_skin2() -> Col { col(0.045, 0.040, 0.048) }
+priv fn mon_teeth() -> Col { col(0.55, 0.52, 0.45) }
+
+priv fn monster_hips(mut m: Mesh) {
+    let p = placer(0.0, 0.0, 0.0)
+    p.ellipsoid(mut m, 0.0, 1.38, 0.0, 0.30, 0.22, 0.21, mon_skin(), opt_plain())
+}
+
+priv fn monster_torso(mut m: Mesh) {
+    let p = placer(0.0, 0.0, 0.0)
+    // Lathe torso: waist narrow, chest broad, leaning slightly forward.
+    // (models.js scaled sx by a breathing factor; that is left to the
+    // draw transform, sx here is the rest 1.25.)
+    p.lathe(mut m, 0.0, 1.42, 0.02,
+        [0.20, 0.0, 0.24, 0.22, 0.20, 0.48, 0.30, 0.78, 0.36, 1.02, 0.28, 1.22, 0.13, 1.34],
+        mon_skin(), Opt { mat: MAT_PLAIN, seg: 16, sx: 1.25, sz: 0.78, pitch: 0.10, ..Opt {} })
+    // Rib arcs wrapping the chest.
+    let i: i64 = 0
+    while i < 4 {
+        let ry = 2.02 + i.to_f32() * 0.16
+        let rr = 0.40 - i.to_f32() * 0.035
+        p.torus(mut m, 0.0, ry, 0.05, rr, 0.020, mon_skin2(),
+            Opt { mat: MAT_PLAIN, pitch: PI * 0.5 + 0.10, seg: 20, tube: 6, ..Opt {} })
+        i += 1
+    }
+    // Shoulder balls (the upper-arm parts start at the shoulder pivot
+    // and do not repeat them).
+    let si: i64 = 0
+    while si < 2 {
+        let s = if si == 0 { -1.0 } else { 1.0 }
+        p.ellipsoid(mut m, s * 0.44, 2.52, 0.06, 0.15, 0.17, 0.15, mon_skin(), opt_plain())
+        si += 1
+    }
+    // Neck + elongated head, jaw, teeth, eyes, horns. Sway is left to
+    // the draw transform; the jaw rests slightly open.
+    p.rod(mut m, v3(0.0, 2.68, 0.08), v3(0.0, 2.92, 0.16), 0.09, 0.075, mon_skin(), Opt { mat: MAT_PLAIN, seg: 10, ..Opt {} })
+    let hy = 3.08
+    let hz = 0.20
+    p.ellipsoid(mut m, 0.0, hy, hz, 0.20, 0.27, 0.24, mon_skin2(), Opt { mat: MAT_PLAIN, pitch: 0.18, ..Opt {} })
+    p.ellipsoid(mut m, 0.0, hy - 0.10, hz + 0.16, 0.15, 0.16, 0.16, mon_skin(), Opt { mat: MAT_PLAIN, pitch: 0.18, ..Opt {} })
+    let jaw_open = 0.10
+    p.box(mut m, 0.0, hy - 0.30 - jaw_open * 0.4, hz + 0.14, 0.22, 0.07, 0.34, mon_skin(),
+        Opt { mat: MAT_PLAIN, pitch: 0.18 + jaw_open, ..Opt {} })
+    let t: i64 = -2
+    while t <= 2 {
+        let tf = t.to_f32()
+        p.rod(mut m, v3(tf * 0.055, hy - 0.20, hz + 0.30), v3(tf * 0.055, hy - 0.30, hz + 0.31),
+            0.014, 0.001, mon_teeth(), Opt { mat: MAT_PLAIN, seg: 5, ..Opt {} })
+        p.rod(mut m, v3(tf * 0.05, hy - 0.27 - jaw_open * 0.4, hz + 0.28), v3(tf * 0.05, hy - 0.20 - jaw_open * 0.4, hz + 0.29),
+            0.011, 0.001, mon_teeth(), Opt { mat: MAT_PLAIN, seg: 5, ..Opt {} })
+        t += 1
+    }
+    let ei: i64 = 0
+    while ei < 2 {
+        let s = if ei == 0 { -1.0 } else { 1.0 }
+        p.ellipsoid(mut m, s * 0.095, hy + 0.06, hz + 0.20, 0.032, 0.032, 0.032,
+            col(1.0, 0.05, 0.03), Opt { mat: MAT_PLAIN, em: 2.4, ..Opt {} })
+        p.rod(mut m, v3(s * 0.16, hy + 0.14, hz - 0.05), v3(s * 0.30, hy + 0.34, hz - 0.22),
+            0.028, 0.002, mon_skin(), Opt { mat: MAT_PLAIN, seg: 6, ..Opt {} })
+        ei += 1
+    }
+}
+
+// Upper arm: pivot at the shoulder, extends -Y about 0.74 to the elbow,
+// drifting outward. side = 1 is the monster's left (+X).
+priv fn monster_uarm(mut m: Mesh, side: f32) {
+    let p = placer(0.0, 0.0, 0.0)
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.14, -0.74, 0.0), 0.085, 0.06, mon_skin(), Opt { mat: MAT_PLAIN, seg: 10, ..Opt {} })
+    p.ellipsoid(mut m, side * 0.14, -0.74, 0.0, 0.075, 0.085, 0.075, mon_skin2(), opt_plain())
+}
+
+// Forearm + hand + claw fingers: pivot at the elbow, extends -Y.
+priv fn monster_farm(mut m: Mesh, side: f32) {
+    let p = placer(0.0, 0.0, 0.0)
+    let wx = -side * 0.06
+    let wy = -0.76
+    let wz = 0.12
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(wx, wy, wz), 0.055, 0.038, mon_skin(), Opt { mat: MAT_PLAIN, seg: 10, ..Opt {} })
+    p.ellipsoid(mut m, wx, wy - 0.06, wz, 0.07, 0.11, 0.06, mon_skin2(), opt_plain())
+    let f: i64 = -1
+    while f <= 1 {
+        let ff = f.to_f32()
+        let bx = wx + ff * 0.055
+        let by = wy - 0.15
+        let bz = wz + 0.02
+        let mx2 = bx + ff * 0.03
+        let my2 = by - 0.16
+        let mz2 = bz + 0.07
+        p.rod(mut m, v3(bx, by, bz), v3(mx2, my2, mz2), 0.020, 0.014, mon_skin2(), Opt { mat: MAT_PLAIN, seg: 6, ..Opt {} })
+        p.rod(mut m, v3(mx2, my2, mz2), v3(mx2 + ff * 0.02, my2 - 0.15, mz2 + 0.03),
+            0.013, 0.001, col(0.35, 0.32, 0.28), Opt { mat: MAT_PLAIN, seg: 6, ..Opt {} })
+        f += 1
+    }
+}
+
+// Thigh: pivot at the hip, extends -Y 0.58 to the knee.
+priv fn monster_thigh(mut m: Mesh, side: f32) {
+    let p = placer(0.0, 0.0, 0.0)
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.05, -0.58, 0.0), 0.105, 0.07, mon_skin(), Opt { mat: MAT_PLAIN, seg: 10, ..Opt {} })
+    p.ellipsoid(mut m, side * 0.05, -0.58, 0.0, 0.07, 0.08, 0.07, mon_skin2(), opt_plain())
+}
+
+// Shin + foot + toes: pivot at the knee, extends -Y to the ground.
+priv fn monster_shin(mut m: Mesh, side: f32) {
+    let p = placer(0.0, 0.0, 0.0)
+    let ax = -side * 0.02
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(ax, -0.62, 0.0), 0.065, 0.045, mon_skin(), Opt { mat: MAT_PLAIN, seg: 10, ..Opt {} })
+    p.ellipsoid(mut m, ax, -0.66, 0.10, 0.075, 0.05, 0.17, mon_skin2(), opt_plain())
+    let t: i64 = -1
+    while t <= 1 {
+        let tf = t.to_f32()
+        p.rod(mut m, v3(ax + tf * 0.05, -0.675, 0.24), v3(ax + tf * 0.07, -0.70, 0.38),
+            0.018, 0.002, mon_skin2(), Opt { mat: MAT_PLAIN, seg: 6, ..Opt {} })
+        t += 1
+    }
+}
+
+/// Build all 10 monster parts into m, in MON_* index order, and return
+/// their Parts.
+pub fn monster_parts(mut m: Mesh) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let mark = m.mark()
+    monster_hips(mut m)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_torso(mut m)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_uarm(mut m, 1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_farm(mut m, 1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_uarm(mut m, -1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_farm(mut m, -1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_thigh(mut m, 1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_shin(mut m, 1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_thigh(mut m, -1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_shin(mut m, -1.0)
+    parts.push(m.part_from(mark))
+    parts
 }

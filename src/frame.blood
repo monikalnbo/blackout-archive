@@ -1,202 +1,324 @@
 namespace ba
 
-// Per-frame render data packer, modeled after hell-house's src/frame.blood.
-// Computes camera view_proj, selects the nearest 12 point lights, packs the
-// WGSL uniform buffer, and emits draw records + M4 transforms for every
-// static and articulated dynamic Part.
-
-pub const MAX_LIGHTS: u64 = 12
-// view_proj(16) + cam(4) + torch_dir(4) + misc(4) + fx(4) + 12*pos(48) + 12*col(48) = 128 floats
-pub const UNI_FLOATS: u64 = 128
-
-@derive(Copy)
-priv struct LightCand {
-    x: f32
-    y: f32
-    z: f32
-    r: f32
-    cr: f32
-    cg: f32
-    cb: f32
-    intensity: f32
-    dist2: f32
-}
+// Per-frame render data built from the world: 64-float globals,
+// one 16-float matrix per draw, 4-float draw rows
+// [first, count, mat_index, glow], and the 12 nearest point lights
+// as [x, y, z, radius, r, g, b, intensity] rows (96 floats).
 
 pub struct Frame {
-    uni: Vec<f32> = []
+    g: Vec<f32> = []
     mats: Vec<f32> = []
     draws: Vec<f32> = []
+    lights: Vec<f32> = []
 }
 
-pub fn Frame.new() -> Frame {
-    let uni: Vec<f32> = []
-    for _ in 0u64..UNI_FLOATS { uni.push(0.0) }
-    Frame { uni, mats: Vec.with_capacity<f32>(512), draws: Vec.with_capacity<f32>(384) }
-}
-
-priv fn Frame.emit(mut f: Frame, p: Part, m: M4, em_mul: f32) {
-    let mat_idx = (f.mats.len() / 16).to_f32()
+priv fn Frame.draw(mut f: Frame, p: Part, m: M4, glow: f32) {
     f.draws.push(p.first.to_f32())
     f.draws.push(p.count.to_f32())
-    f.draws.push(mat_idx)
-    f.draws.push(em_mul)
-    f.draws.push(1.0)
-    f.draws.push(1.0)
-    f.draws.push(1.0)
-    f.draws.push(0.0)
+    f.draws.push((f.mats.len() / 16).to_f32())
+    f.draws.push(glow)
     m.push(mut f.mats)
 }
 
-/// Emergency-light flash burst pattern (computed in Blood).
+priv fn at3(x: f32, y: f32, z: f32) -> M4 { M4.at(v3(x, y, z)) }
+
+// Perspective view-projection, column-major, hand-assembled because the
+// w row (forward) is not affine. Same construction as host.js viewProj:
+// rows are right / up / -forward scaled, w row is the forward axis.
+priv fn push_vp(mut g: Vec<f32>, eye: V3, yaw: f32, pitch: f32,
+                aspect: f32, fov: f32, near: f32, far: f32) {
+    let cp = cosf(pitch)
+    let f = v3(sinf(yaw) * cp, sinf(pitch), cosf(yaw) * cp)
+    let r = v3(cosf(yaw), 0.0, -sinf(yaw))
+    let u = v3(f.y * r.z - f.z * r.y, f.z * r.x - f.x * r.z, f.x * r.y - f.y * r.x)
+    let t = cosf(fov * 0.5) / sinf(fov * 0.5)
+    let rows: Vec<V3> = []
+    rows.push(r)
+    rows.push(u)
+    rows.push(v3(-f.x, -f.y, -f.z))
+    let scales: Vec<f32> = []
+    scales.push(t / aspect)
+    scales.push(t)
+    scales.push(far / (near - far))
+    let m: Vec<f32> = []
+    let i: u64 = 0
+    while i < 16 {
+        m.push(0.0)
+        i += 1
+    }
+    let c: u64 = 0
+    while c < 3 {
+        let row: u64 = 0
+        while row < 3 {
+            let rv = rows[row]
+            let comp = if c == 0 { rv.x } else if c == 1 { rv.y } else { rv.z }
+            m[c * 4 + row] = comp * scales[row]
+            row += 1
+        }
+        c += 1
+    }
+    let row: u64 = 0
+    while row < 3 {
+        let rv = rows[row]
+        m[12 + row] = -(rv.x * eye.x + rv.y * eye.y + rv.z * eye.z) * scales[row]
+        row += 1
+    }
+    m[14] = m[14] + far * near / (near - far)
+    m[3] = f.x
+    m[7] = f.y
+    m[11] = f.z
+    m[15] = -(f.x * eye.x + f.y * eye.y + f.z * eye.z)
+    for v in m { g.push(v) }
+}
+
+// Emergency-light flash: most 6.3 s segments dark, some buzz and die.
+// Ported from host.js flashAt.
+priv fn seg_hash(s: f32) -> f32 {
+    let v = sinf(s * 127.1) * 43758.5453
+    v - std.f32.floor(v)
+}
+
 pub fn flash_at(t: f32) -> f32 {
-    let seg = floorf(t / 6.3)
+    let seg = std.f32.floor(t / 6.3)
     let local = t - seg * 6.3
     if seg_hash(seg) < 0.42 || local > 1.5 { return 0.0 }
-    let buzz: f32 = if seg_hash(floorf(local * 26.0) + seg * 97.0) > 0.38 { 1.0 } else { 0.12 }
+    let buzz = if seg_hash(std.f32.floor(local * 26.0) + seg * 97.0) > 0.38 { 1.0 } else { 0.12 }
     buzz * sinf(minf(local / 1.5, 1.0) * PI) * 0.55
 }
 
-pub fn World.pack_frame(
-    w: World,
-    mut f: Frame,
-    aspect: f32,
-    cam_on: bool,
-    cam_x: f32,
-    cam_z: f32,
-    cam_yaw: f32,
-    cam_pitch: f32,
-    playing: bool
-) {
+@derive(Copy)
+priv struct Cand {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    radius: f32 = 0.0
+    cr: f32 = 0.0
+    cg: f32 = 0.0
+    cb: f32 = 0.0
+    inten: f32 = 0.0
+    d2: f32 = 0.0
+}
+
+pub fn build_frame(mut w: World, mut f: Frame) {
+    f.g.clear()
     f.mats.clear()
     f.draws.clear()
-    for i in 0u64..UNI_FLOATS { f.uni[i] = 0.0 }
+    f.lights.clear()
 
-    let eye = if cam_on {
-        v3(cam_x, 1.62, cam_z)
-    } else {
-        v3(w.px, 1.62 + sinf(w.bob) * 0.045 * w.moving, w.pz)
-    }
-    let yaw = if cam_on { cam_yaw } else { w.yaw }
-    let pitch = if cam_on { cam_pitch } else { w.pitch }
-    let fwd = write_view_proj(eye, yaw, pitch, aspect, mut f.uni, 0)
-
-    let mdist = sqrtf(dist2(w.px, w.pz, w.mx, w.mz))
-    let flash = if playing { w.flash } else { 0.0 }
-
-    // cam
-    f.uni[16] = eye.x
-    f.uni[17] = eye.y
-    f.uni[18] = eye.z
-    f.uni[19] = if w.torch { 1.0 } else { 0.0 }
-    // torch_dir
-    f.uni[20] = fwd.x
-    f.uni[21] = fwd.y
-    f.uni[22] = fwd.z
-    f.uni[23] = w.flicker_sm
-    // misc
-    f.uni[24] = w.time
-    f.uni[25] = if w.alert { 1.0 } else { 0.0 }
-    f.uni[26] = w.state.to_f32()
-    f.uni[27] = aspect
-    // fx
-    f.uni[28] = flash
-    f.uni[29] = mdist
-    f.uni[30] = w.battery / 100.0
-    f.uni[31] = 0.88
-
-    // Gather & select nearest MAX_LIGHTS point lights (fixtures, pickups, exit, monster eyes)
-    let cands: Vec<LightCand> = []
-    for i in 0u64..w.lamps.len() {
-        let lp = w.lamps[i]
-        let ceil = lp.kind == 0
-        let wob = 0.9 + 0.1 * sinf(w.time * 13.0 + lp.x * 7.0 + lp.z * 3.0)
-        let base_i: f32 = if ceil { 1.55 } else { 0.95 }
-        cands.push(LightCand {
-            x: lp.x, y: lp.y, z: lp.z,
-            r: if ceil { 10.0 } else { 6.0 },
-            cr: 1.0, cg: 0.80, cb: 0.52,
-            intensity: base_i * wob * (1.0 + flash * 1.6),
-            dist2: dist2(lp.x, lp.z, eye.x, eye.z)
-        })
-    }
-    for i in 0u64..w.pickups.len() {
-        let p = w.pickups[i]
-        if !p.active { continue }
-        let pulse = 0.85 + 0.3 * sinf(w.time * 3.0 + p.x)
-        if p.kind == 0 {
-            cands.push(LightCand { x: p.x, y: 1.05, z: p.z, r: 5.0, cr: 1.0, cg: 0.62, cb: 0.18, intensity: 0.95 * pulse, dist2: dist2(p.x, p.z, eye.x, eye.z) })
-        } else {
-            cands.push(LightCand { x: p.x, y: 0.55, z: p.z, r: 4.5, cr: 0.25, cg: 1.0, cb: 0.45, intensity: 0.80 * pulse, dist2: dist2(p.x, p.z, eye.x, eye.z) })
-        }
-    }
+    let py = 1.62 + sinf(w.bob) * 0.045 * w.moving
+    let eye = v3(w.px, py, w.pz)
+    let cp = cosf(w.pitch)
+    let fwd = v3(sinf(w.yaw) * cp, sinf(w.pitch), cosf(w.yaw) * cp)
+    let mdist = sqrtf(sq_dist(w.px, w.pz, w.mx, w.mz))
+    let dread = clampf(1.0 - mdist / 14.0, 0.0, 1.0)
+    let flash = flash_at(w.time)
     let done = w.files >= w.total_files
-    cands.push(LightCand { x: w.exit_x, y: 1.7, z: w.exit_z, r: 8.0, cr: 0.25, cg: 1.0, cb: 0.45, intensity: if done { 1.9 } else { 1.15 }, dist2: dist2(w.exit_x, w.exit_z, eye.x, eye.z) })
-    if mdist < 11.0 && w.state == 0 {
-        cands.push(LightCand { x: w.mx, y: 1.95, z: w.mz, r: 4.0, cr: 1.0, cg: 0.16, cb: 0.10, intensity: 0.55, dist2: dist2(w.mx, w.mz, eye.x, eye.z) })
-    }
+    let alert_f = if w.alert { 1.0 } else { 0.0 }
 
-    // Selection sort top MAX_LIGHTS nearest (small list ~25 lights)
-    let used: Vec<bool> = []
-    for _ in 0u64..cands.len() { used.push(false) }
-    for slot in 0u64..MAX_LIGHTS {
-        let best_i: u64 = cands.len()
-        let best_d: f32 = 1e20
-        for ci in 0u64..cands.len() {
-            if used[ci] { continue }
-            if cands[ci].dist2 < best_d {
-                best_d = cands[ci].dist2
-                best_i = ci
+    // ---- globals (64 floats) ----
+    push_vp(mut f.g, eye, w.yaw, w.pitch, w.aspect, 1.15, 0.08, 80.0)
+    f.g.push(w.px)
+    f.g.push(py)
+    f.g.push(w.pz)
+    f.g.push(if w.torch { 1.0 } else { 0.0 })
+    f.g.push(fwd.x)
+    f.g.push(fwd.y)
+    f.g.push(fwd.z)
+    f.g.push(w.flicker_sm)
+    f.g.push(w.time)
+    f.g.push(alert_f)
+    f.g.push(w.state.to_f32())
+    f.g.push(w.aspect)
+    f.g.push(flash)
+    f.g.push(mdist)
+    f.g.push(w.battery / 100.0)
+    f.g.push(1.6)
+    f.g.push(w.files.to_f32())
+    f.g.push(w.total_files.to_f32())
+    f.g.push(w.battery)
+    let msg = if w.state == 1 { 1.0 } else if w.state == 2 { 2.0 }
+        else if done { 3.0 } else if w.battery <= 0.0 { 4.0 } else { 0.0 }
+    f.g.push(msg)
+    f.g.push(w.px)
+    f.g.push(py)
+    f.g.push(w.pz)
+    f.g.push(w.yaw)
+    f.g.push(w.pitch)
+    f.g.push(w.mx)
+    f.g.push(w.mz)
+    f.g.push(dread)
+    // Loop gains: hum follows the flash, breath/drone follow dread.
+    // dread^1.6 approximated as dread^1.5; the difference is inaudible.
+    f.g.push(flash * 0.9)
+    f.g.push(if w.state == 0 { dread * sqrtf(dread) * 0.14 } else { 0.0 })
+    f.g.push(0.04 + dread * 0.07)
+    f.g.push(0.016)
+    // Torch shadow camera: same eye and facing, wider and shorter.
+    push_vp(mut f.g, eye, w.yaw, w.pitch, 1.0, 1.9, 0.1, 40.0)
+
+    // ---- draws ----
+    f.draw(w.scene.static_part, M4.id(), 1.0)
+
+    let i: u64 = 0
+    while i < w.pickups.len() {
+        let p = w.pickups[i]
+        if p.active {
+            if p.kind == 0 {
+                let glow = 0.75 + 0.35 * sinf(w.time * 3.0 + p.x)
+                f.draw(w.scene.cabinet, at3(p.x, 0.0, p.z).mul(M4.rot_y(p.yaw)), glow)
+            } else {
+                let bob_y = 0.10 + 0.03 * sinf(w.time * 2.2 + p.x)
+                let glow = 0.85 + 0.3 * sinf(w.time * 3.0 + p.x)
+                f.draw(w.scene.battery, at3(p.x, bob_y, p.z).mul(M4.rot_y(w.time * 0.9)), glow)
             }
         }
-        if best_i >= cands.len() { break }
-        used[best_i] = true
-        let l = cands[best_i]
-        let po = 32 + slot * 4
-        let co = 32 + MAX_LIGHTS * 4 + slot * 4
-        f.uni[po + 0] = l.x
-        f.uni[po + 1] = l.y
-        f.uni[po + 2] = l.z
-        f.uni[po + 3] = l.r
-        f.uni[co + 0] = l.cr
-        f.uni[co + 1] = l.cg
-        f.uni[co + 2] = l.cb
-        f.uni[co + 3] = l.intensity
+        i += 1
     }
 
-    // ---- Draw list (all parts live in the single GPU vertex buffer!) ----
-    f.emit(w.parts.static_scene, M4.id(), 1.0)
+    let exit_pose = at3(w.exit_x, 0.0, w.exit_z).mul(M4.rot_y(w.exit_yaw))
+    f.draw(w.scene.door_frame, exit_pose, 1.0)
+    let sign_glow = if done { 1.5 } else { 0.55 + 0.08 * sinf(w.time * 7.0) }
+    f.draw(w.scene.exit_sign, exit_pose, sign_glow)
+    // Leaves hinge at x = -/+0.82 and swing out toward the player side.
+    let leaf_l = exit_pose.mul(at3(-0.82, 0.0, 0.0)).mul(M4.rot_y(-w.door_open * 1.9))
+    let leaf_r = exit_pose.mul(at3(0.82, 0.0, 0.0)).mul(M4.rot_y(w.door_open * 1.9))
+    f.draw(w.scene.door_leaf_l, leaf_l, 1.0)
+    f.draw(w.scene.door_leaf_r, leaf_r, 1.0)
 
-    // Pickups: file cabinets stay anchored facing their corridor; batteries hover & spin
-    for i in 0u64..w.pickups.len() {
-        let p = w.pickups[i]
-        if !p.active { continue }
-        if p.kind == 0 {
-            let m = M4.at(v3(p.x, 0.0, p.z)).mul(M4.rot_y(p.yaw))
-            let pulse = 0.55 + 0.30 * sinf(w.time * 3.0 + p.x)
-            f.emit(w.parts.file_cabinet, m, 1.0)
-            f.emit(w.parts.file_drawer, m, pulse)
-        } else {
-            let bob_y = 0.10 + sinf(w.time * 2.2 + p.x) * 0.03
-            let m = M4.at(v3(p.x, bob_y, p.z)).mul(M4.rot_y(w.time * 0.9))
-            let glow = 0.85 + 0.25 * sinf(w.time * 3.5 + p.x)
-            f.emit(w.parts.battery_body, m, 1.0)
-            f.emit(w.parts.battery_glow, m, glow)
+    // The thing: hips/torso are ground-origin pieces; limbs hang from
+    // shoulder/elbow/hip/knee pivots. mphase is integrated in tick so
+    // the gait speed can change with alert without a phase jump.
+    let phase = w.mphase
+    let sp = sinf(phase)
+    let swing = sp * (if w.alert { 0.5 } else { 0.28 })
+    let step = sp * (if w.alert { 0.62 } else { 0.45 })
+    let sway = sp * 0.07
+    let bob_y = absf(sp) * 0.05
+    let breathe = 1.0 + 0.02 * sinf(w.time * 2.1)
+    let root = at3(w.mx, 0.0, w.mz).mul(M4.rot_y(std.f32.atan2(w.mvx, w.mvz)))
+    let hips = root.mul(at3(sway * 0.4, bob_y, 0.0)).mul(M4.rot_z(sway * 0.5))
+    let torso = root.mul(at3(sway * 0.6, bob_y, 0.02))
+        .mul(M4.rot_x(0.06 + alert_f * 0.08))
+        .mul(M4.scale(v3(breathe, 1.0, breathe)))
+    let uarm_l = torso.mul(at3(-0.44, 2.52, 0.06)).mul(M4.rot_x(swing))
+    let farm_l = uarm_l.mul(at3(-0.14, -0.74, -0.06)).mul(M4.rot_x(-0.35 + swing * 0.4))
+    let uarm_r = torso.mul(at3(0.44, 2.52, 0.06)).mul(M4.rot_x(-swing))
+    let farm_r = uarm_r.mul(at3(0.14, -0.74, -0.06)).mul(M4.rot_x(-0.35 - swing * 0.4))
+    let thigh_l = root.mul(at3(-0.17, 1.30 + bob_y, 0.0)).mul(M4.rot_x(-step))
+    let shin_l = thigh_l.mul(at3(-0.05, -0.58, 0.0)).mul(M4.rot_x(maxf(0.0, sp) * 0.7))
+    let thigh_r = root.mul(at3(0.17, 1.30 + bob_y, 0.0)).mul(M4.rot_x(step))
+    let shin_r = thigh_r.mul(at3(0.05, -0.58, 0.0)).mul(M4.rot_x(maxf(0.0, -sp) * 0.7))
+    let mon = w.scene.monster
+    f.draw(mon[MON_HIPS], hips, 1.0)
+    f.draw(mon[MON_TORSO], torso, 1.0)
+    f.draw(mon[MON_UARM_L], uarm_l, 1.0)
+    f.draw(mon[MON_FARM_L], farm_l, 1.0)
+    f.draw(mon[MON_UARM_R], uarm_r, 1.0)
+    f.draw(mon[MON_FARM_R], farm_r, 1.0)
+    f.draw(mon[MON_THIGH_L], thigh_l, 1.0)
+    f.draw(mon[MON_SHIN_L], shin_l, 1.0)
+    f.draw(mon[MON_THIGH_R], thigh_r, 1.0)
+    f.draw(mon[MON_SHIN_R], shin_r, 1.0)
+
+    // ---- point lights: nearest 12 win ----
+    let cands: Vec<Cand> = []
+    let li: u64 = 0
+    while li < w.scene.lamps.len() {
+        let lamp = w.scene.lamps[li]
+        let ceil = lamp.kind == 0
+        let wob = 0.9 + 0.1 * sinf(w.time * 13.0 + lamp.x * 7.0 + lamp.z * 3.0)
+        cands.push(Cand {
+            x: lamp.x, y: lamp.y, z: lamp.z,
+            radius: if ceil { 10.0 } else { 6.0 },
+            cr: 1.0, cg: 0.80, cb: 0.52,
+            inten: (if ceil { 1.55 } else { 0.95 }) * wob * (1.0 + flash * 1.6),
+            d2: sq_dist(w.px, w.pz, lamp.x, lamp.z),
+        })
+        li += 1
+    }
+    let pi: u64 = 0
+    while pi < w.pickups.len() {
+        let p = w.pickups[pi]
+        if p.active {
+            let pulse = 0.85 + 0.3 * sinf(w.time * 3.0 + p.x)
+            if p.kind == 0 {
+                cands.push(Cand {
+                    x: p.x, y: 1.05, z: p.z, radius: 5.0,
+                    cr: 1.0, cg: 0.62, cb: 0.18, inten: 0.95 * pulse,
+                    d2: sq_dist(w.px, w.pz, p.x, p.z),
+                })
+            } else {
+                cands.push(Cand {
+                    x: p.x, y: 0.55, z: p.z, radius: 4.5,
+                    cr: 0.25, cg: 1.0, cb: 0.45, inten: 0.8 * pulse,
+                    d2: sq_dist(w.px, w.pz, p.x, p.z),
+                })
+            }
         }
+        pi += 1
     }
-
-    // Exit door: fixed wall-aligned orientation
-    let exit_m = M4.at(v3(w.exit_x, 0.0, w.exit_z)).mul(M4.rot_y(w.exit_yaw))
-    let exit_glow = if done { 1.5 } else { 0.5 + 0.08 * sinf(w.time * 7.0) }
-    f.emit(w.parts.exit_frame, exit_m, 1.0)
-    f.emit(w.parts.exit_glow, exit_m, exit_glow)
-
-    // Articulated monster (anatomy & pose owned by body.blood)
-    let pose = monster_pose(w.mx, w.mz, w.mvx, w.mvz, w.time, w.alert)
-    f.emit(w.parts.monster.torso, pose.torso, 1.0)
-    f.emit(w.parts.monster.eyes, pose.torso, pose.eye_glow)
-    f.emit(w.parts.monster.jaw, pose.jaw, 1.0)
-    f.emit(w.parts.monster.arm_l, pose.arm_l, 1.0)
-    f.emit(w.parts.monster.arm_r, pose.arm_r, 1.0)
-    f.emit(w.parts.monster.leg_l, pose.leg_l, 1.0)
-    f.emit(w.parts.monster.leg_r, pose.leg_r, 1.0)
+    cands.push(Cand {
+        x: w.exit_x, y: 1.7, z: w.exit_z, radius: 8.0,
+        cr: 0.25, cg: 1.0, cb: 0.45,
+        inten: if done { 1.9 } else { 1.15 },
+        d2: sq_dist(w.px, w.pz, w.exit_x, w.exit_z),
+    })
+    if mdist < 11.0 && w.state == 0 {
+        cands.push(Cand {
+            x: w.mx, y: 1.95, z: w.mz, radius: 4.0,
+            cr: 1.0, cg: 0.16, cb: 0.10, inten: 0.55,
+            d2: sq_dist(w.px, w.pz, w.mx, w.mz),
+        })
+    }
+    // Selection sort by distance to the player.
+    let a: u64 = 0
+    while a < cands.len() {
+        let best = a
+        let b = a + 1
+        while b < cands.len() {
+            if cands[b].d2 < cands[best].d2 { best = b }
+            b += 1
+        }
+        if best != a {
+            let tmp = cands[a]
+            cands[a] = cands[best]
+            cands[best] = tmp
+        }
+        a += 1
+    }
+    // Blocked layout for the shader: 12 positions, then 12 colors.
+    let k: u64 = 0
+    while k < 12 {
+        if k < cands.len() {
+            let c = cands[k]
+            f.lights.push(c.x)
+            f.lights.push(c.y)
+            f.lights.push(c.z)
+            f.lights.push(c.radius)
+        } else {
+            let z: u64 = 0
+            while z < 4 {
+                f.lights.push(0.0)
+                z += 1
+            }
+        }
+        k += 1
+    }
+    k = 0
+    while k < 12 {
+        if k < cands.len() {
+            let c = cands[k]
+            f.lights.push(c.cr)
+            f.lights.push(c.cg)
+            f.lights.push(c.cb)
+            f.lights.push(c.inten)
+        } else {
+            let z: u64 = 0
+            while z < 4 {
+                f.lights.push(0.0)
+                z += 1
+            }
+        }
+        k += 1
+    }
 }

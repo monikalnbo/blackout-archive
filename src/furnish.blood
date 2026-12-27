@@ -1,194 +1,280 @@
 namespace ba
 
-// Layer 2c: Deterministic archive architecture, furnishing, and asset assembly.
-// Modeled after hell-house's src/furnish.blood + src/house.blood. Placement is
-// separated from piece modeling; everything builds once into one Mesh buffer.
+// Scene assembly for Blackout Archive, translated from buildStatic in
+// docs/models.js (our own original code) to Blood.
+//
+// Placement ("furnishing") is separate from modeling (pieces.blood):
+// the archive layout decides what stands where, deterministically via
+// hashf, with the same proportions as models.js. The static geometry
+// (architecture + shelving + furniture) is one Part; the dynamic props
+// and the monster's 10 articulated parts follow it in the same Mesh,
+// each cut out with mark/part_from so the renderer can transform them
+// per frame. Map constants MAP_W / MAP_H / CELL come from world.blood;
+// cells is indexed cz * MAP_W + cx, 1 = wall.
 
+/// A lit fixture handed to the host as a point light.
+/// kind 0 = ceiling pendant, 1 = desk lamp.
 @derive(Copy)
 pub struct Lamp {
     x: f32 = 0.0
     y: f32 = 0.0
     z: f32 = 0.0
-    kind: u32 = 0   // 0 = ceiling, 1 = desk
+    kind: u32 = 0
 }
 
-pub struct Parts {
-    static_scene: Part = Part {}
-    file_cabinet: Part = Part {}
-    file_drawer: Part = Part {}
-    battery_body: Part = Part {}
-    battery_glow: Part = Part {}
-    exit_frame: Part = Part {}
-    exit_glow: Part = Part {}
-    monster: MonsterParts = MonsterParts {}
+/// Axis-aligned collision box on the floor plane.
+@derive(Copy)
+pub struct Solid {
+    x0: f32 = 0.0
+    z0: f32 = 0.0
+    x1: f32 = 0.0
+    z1: f32 = 0.0
 }
 
-pub struct ArchiveAssets {
-    mesh: Mesh
-    parts: Parts
-    lamps: Vec<Lamp>
-    props: u32
+pub struct Scene {
+    mesh: Mesh = Mesh.new()
+    lamps: Vec<Lamp> = []
+    solids: Vec<Solid> = []
+    static_part: Part = Part { first: 0, count: 0 }
+    cabinet: Part = Part { first: 0, count: 0 }
+    battery: Part = Part { first: 0, count: 0 }
+    door_frame: Part = Part { first: 0, count: 0 }
+    door_leaf_l: Part = Part { first: 0, count: 0 }
+    door_leaf_r: Part = Part { first: 0, count: 0 }
+    exit_sign: Part = Part { first: 0, count: 0 }
+    monster: Vec<Part> = []
 }
 
-priv fn is_wall_cell(cells: Vec<u8>, mw: i64, mh: i64, cx: i64, cz: i64) -> bool {
-    if cx < 0 || cz < 0 || cx >= mw || cz >= mh { return true }
-    cells[(cz * mw + cx).to_u64()] == 1
+priv fn cell_is_wall(cells: Vec<u8>, cx: i64, cz: i64) -> bool {
+    if cx < 0 || cz < 0 || cx >= MAP_W || cz >= MAP_H { return true }
+    cells[(cz * MAP_W + cx).to_u64()] == 1
 }
 
-/// Choose a fixed wall-aligned yaw so cabinets & exit doors face their corridor.
-pub fn pick_facing_yaw(cells: Vec<u8>, mw: i64, mh: i64, cx: i64, cz: i64) -> f32 {
-    if !is_wall_cell(cells, mw, mh, cx - 1, cz) && is_wall_cell(cells, mw, mh, cx + 1, cz) {
-        return atan2f(-1.0, 0.0)
-    }
-    if !is_wall_cell(cells, mw, mh, cx + 1, cz) && is_wall_cell(cells, mw, mh, cx - 1, cz) {
-        return atan2f(1.0, 0.0)
-    }
-    if !is_wall_cell(cells, mw, mh, cx, cz - 1) && is_wall_cell(cells, mw, mh, cx, cz + 1) {
-        return atan2f(0.0, -1.0)
-    }
-    if !is_wall_cell(cells, mw, mh, cx, cz + 1) && is_wall_cell(cells, mw, mh, cx, cz - 1) {
-        return atan2f(0.0, 1.0)
-    }
-    if !is_wall_cell(cells, mw, mh, cx - 1, cz) { return atan2f(-1.0, 0.0) }
-    if !is_wall_cell(cells, mw, mh, cx, cz - 1) { return atan2f(0.0, -1.0) }
-    if !is_wall_cell(cells, mw, mh, cx + 1, cz) { return atan2f(1.0, 0.0) }
-    0.0
+/// Register an approximate AABB for a piece centred at (x, z) with local
+/// width w (local x) and depth d (local z). Furniture yaw is always a
+/// multiple of PI/2 (plus a small cosmetic tilt we ignore), so the
+/// footprint either keeps or swaps w/d by quadrant.
+priv fn add_solid(mut solids: Vec<Solid>, x: f32, z: f32, w: f32, d: f32, yaw: f32) {
+    let swap = absf(sinf(yaw)) > 0.5
+    let hw = (if swap { d } else { w }) * 0.5
+    let hd = (if swap { w } else { d }) * 0.5
+    solids.push(Solid { x0: x - hw, z0: z - hd, x1: x + hw, z1: z + hd })
 }
 
-pub fn build_archive(cells: Vec<u8>, mw: i64, mh: i64) -> ArchiveAssets {
+pub fn build_scene(cells: Vec<u8>) -> Scene {
     let m = Mesh.new()
     let lamps: Vec<Lamp> = []
-    let prop_count: u32 = 0
-    let wf = mw.to_f32()
-    let hf = mh.to_f32()
+    let solids: Vec<Solid> = []
+    let static_mark = m.mark()
+    let world_w = MAP_W.to_f32() * CELL
+    let world_h = MAP_H.to_f32() * CELL
 
-    m.begin()
-    // Floor base slab + worn checker tiles
-    m.box(v3(wf, -0.06, hf), v3(wf * 2.0, 0.12, hf * 2.0), v3(0.05, 0.05, 0.05), 0.0, MAT_STONE)
-    for cz in 0i64..mh {
-        for cx in 0i64..mw {
-            let v = 0.85 + hash3(cx.to_f32(), cz.to_f32(), 7.0) * 0.3
-            let base = if (cx + cz) % 2 == 0 { C_FLOOR_A } else { C_FLOOR_B }
-            m.box(v3(cx.to_f32() * 2.0 + 1.0, 0.012, cz.to_f32() * 2.0 + 1.0), v3(1.94, 0.024, 1.94), base.mul(v), 0.0, MAT_TILE)
+    // Floor: worn checker tiles with grout base; ceiling panels + beams.
+    m.box(world_w * 0.5, -0.06, world_h * 0.5, world_w, 0.12, world_h,
+        col(0.05, 0.05, 0.05), Opt { mat: MAT_STONE, ..Opt {} })
+    let cz: i64 = 0
+    while cz < MAP_H {
+        let cx: i64 = 0
+        while cx < MAP_W {
+            let v = 0.85 + hashf(cx.to_f32(), cz.to_f32(), 7.0) * 0.3
+            let base = if (cx + cz) % 2 == 0 { col_floor_a() } else { col_floor_b() }
+            m.box(cell_center(cx), 0.012, cell_center(cz), CELL - 0.06, 0.024, CELL - 0.06,
+                col_scaled(base, v), Opt { mat: MAT_TILE, ..Opt {} })
+            cx += 1
         }
+        cz += 1
     }
-    // Ceiling + beams
-    m.box(v3(wf, 3.42, hf), v3(wf * 2.0, 0.24, hf * 2.0), C_CEILING, 0.0, MAT_PLASTER)
-    let cz_b: i64 = 0
-    while cz_b <= mh {
-        m.box(v3(wf, 3.24, cz_b.to_f32() * 2.0), v3(wf * 2.0, 0.14, 0.24), C_BEAM, 0.0, MAT_WOOD)
-        cz_b += 2
+    m.box(world_w * 0.5, 3.42, world_h * 0.5, world_w, 0.24, world_h,
+        col_ceiling(), Opt { mat: MAT_PLASTER, ..Opt {} })
+    cz = 0
+    while cz <= MAP_H {
+        m.box(world_w * 0.5, 3.24, cz.to_f32() * CELL, world_w, 0.14, 0.24,
+            col_beam(), Opt { mat: MAT_WOOD, ..Opt {} })
+        cz += 2
     }
-    let cx_b: i64 = 0
-    while cx_b <= mw {
-        m.box(v3(cx_b.to_f32() * 2.0, 3.26, hf), v3(0.20, 0.10, hf * 2.0), C_BEAM, 0.0, MAT_WOOD)
-        cx_b += 4
+    let cx: i64 = 0
+    while cx <= MAP_W {
+        m.box(cx.to_f32() * CELL, 3.26, world_h * 0.5, 0.20, 0.10, world_h,
+            col_beam(), Opt { mat: MAT_WOOD, ..Opt {} })
+        cx += 4
     }
-    // Ceiling pipes + collars
-    let offs: [f32; 2] = [0.55, 0.78]
-    for oi in 0u64..2u64 {
-        let off = offs[oi]
-        m.rod(v3(0.4, 3.12, off), v3(wf * 2.0 - 0.4, 3.12, off), 0.055, 0.055, 10, C_STEEL_DARK, 0.0, MAT_METAL)
-        m.rod(v3(off, 3.12, 0.4), v3(off, 3.12, hf * 2.0 - 0.4), 0.045, 0.045, 10, C_STEEL_DARK, 0.0, MAT_METAL)
+    // Ceiling pipes with elbows and valve rings.
+    let oi: i64 = 0
+    while oi < 2 {
+        let off = if oi == 0 { 0.55 } else { 0.78 }
+        m.rod(v3(0.4, 3.12, off), v3(world_w - 0.4, 3.12, off), 0.055, 0.055, col_steel_dark(), Opt { mat: MAT_METAL, ..Opt {} })
+        m.rod(v3(off, 3.12, 0.4), v3(off, 3.12, world_h - 0.4), 0.045, 0.045, col_steel_dark(), Opt { mat: MAT_METAL, ..Opt {} })
+        oi += 1
     }
-    let cx_p: i64 = 2
-    while cx_p < mw {
-        m.torus(v3(cx_p.to_f32() * 2.0 + 1.0, 3.12, 0.55), 0.085, 0.018, 14, 6, PI * 0.5, 0.0, 0.0, C_STEEL, 0.0, MAT_METAL)
-        cx_p += 5
+    cx = 2
+    while cx < MAP_W {
+        m.torus(cell_center(cx), 3.12, 0.55, 0.085, 0.018, col_steel(), Opt { mat: MAT_METAL, yaw: PI * 0.5, ..Opt {} })
+        cx += 5
     }
-    // Shelving wall blocks + exposed faces
-    for cz in 0i64..mh {
-        for cx in 0i64..mw {
-            if !is_wall_cell(cells, mw, mh, cx, cz) { continue }
-            let wx = cx.to_f32() * 2.0 + 1.0
-            let wz = cz.to_f32() * 2.0 + 1.0
-            let v = 0.85 + hash2(cx.to_f32(), cz.to_f32()) * 0.3
-            m.box(v3(wx, 1.55, wz), v3(1.72, 3.1, 1.72), C_SHELF_DARK.mul(v), 0.0, MAT_WOOD)
-            let base_seed = (cx * 31 + cz * 17).to_f32()
-            if !is_wall_cell(cells, mw, mh, cx + 1, cz) { shelf_face(mut m, wx, wz, atan2f(1.0, 0.0), base_seed) }
-            if !is_wall_cell(cells, mw, mh, cx - 1, cz) { shelf_face(mut m, wx, wz, atan2f(-1.0, 0.0), base_seed + 101.0) }
-            if !is_wall_cell(cells, mw, mh, cx, cz + 1) { shelf_face(mut m, wx, wz, atan2f(0.0, 1.0), base_seed + 202.0) }
-            if !is_wall_cell(cells, mw, mh, cx, cz - 1) { shelf_face(mut m, wx, wz, atan2f(0.0, -1.0), base_seed + 303.0) }
-        }
-    }
-    // Deterministic furnishing against walls in open cells
-    for cz in 1i64..(mh - 1) {
-        for cx in 1i64..(mw - 1) {
-            if is_wall_cell(cells, mw, mh, cx, cz) { continue }
-            let cxf = cx.to_f32()
-            let czf = cz.to_f32()
-            let wx = cxf * 2.0 + 1.0
-            let wz = czf * 2.0 + 1.0
-            if (cx + cz) % 3 == 0 && hash3(cxf, czf, 11.0) < 0.5 {
-                hanging_lamp(mut m, wx, wz, hash3(cxf, czf, 12.0) < 0.34, mut lamps)
-            }
-            let dx: i64 = 0
-            let dz: i64 = 0
-            let found = false
-            if is_wall_cell(cells, mw, mh, cx, cz - 1) { dz = -1; found = true }
-            else if is_wall_cell(cells, mw, mh, cx, cz + 1) { dz = 1; found = true }
-            else if is_wall_cell(cells, mw, mh, cx - 1, cz) { dx = -1; found = true }
-            else if is_wall_cell(cells, mw, mh, cx + 1, cz) { dx = 1; found = true }
-            if !found { continue }
-            let dxf = dx.to_f32()
-            let dzf = dz.to_f32()
-            let yaw = atan2f(-dxf, -dzf)
-            let px = wx + dxf * 0.62
-            let pz = wz + dzf * 0.62
-            let r = hash3(cxf, czf, 13.0)
-            let seed = (cx * 13 + cz * 7).to_f32()
-            if r < 0.10 {
-                crate_prop(mut m, px, pz, yaw + (hash3(cxf, czf, 14.0) - 0.5) * 0.4, seed, hash3(cxf, czf, 15.0) < 0.5)
-                prop_count += 1
-            } else if r < 0.16 {
-                card_catalog(mut m, px, pz, yaw)
-                prop_count += 1
-            } else if r < 0.21 {
-                ladder(mut m, wx + dxf * 0.35, wz + dzf * 0.35, yaw)
-                prop_count += 1
-            } else if r < 0.26 {
-                radiator(mut m, px, pz, yaw)
-                prop_count += 1
-            } else if r < 0.30 {
-                cart(mut m, wx, wz, yaw + 0.3, seed)
-                prop_count += 1
-            } else if r < 0.34 {
-                paper_pile(mut m, wx + (hash3(cxf, czf, 16.0) - 0.5), wz + (hash3(cxf, czf, 17.0) - 0.5), yaw, seed)
-                prop_count += 1
-            } else if r < 0.37 {
-                extinguisher(mut m, wx + dxf * 0.78, wz + dzf * 0.78, yaw)
-                prop_count += 1
-            } else if r < 0.42 {
-                desk_and_chair(mut m, wx + dxf * 0.30, wz + dzf * 0.30, yaw, seed, mut lamps)
-                prop_count += 1
-            }
-            let r2 = hash3(cxf, czf, 18.0)
-            if r2 < 0.05 { wall_clock(mut m, wx + dxf * 0.96, wz + dzf * 0.96, yaw) }
-            else if r2 < 0.11 { notice_board(mut m, wx + dxf * 0.96, wz + dzf * 0.96, yaw, seed) }
-            if hash3(cxf, czf, 19.0) < 0.22 {
-                m.box_r(
-                    v3(wx + (hash3(cxf, czf, 20.0) - 0.5) * 1.2, 0.03, wz + (hash3(cxf, czf, 21.0) - 0.5) * 1.2),
-                    v3(0.30, 0.006, 0.42),
-                    C_PAPER,
-                    hash3(cxf, czf, 22.0) * PI, 0.0, 0.0,
-                    0.0, MAT_PAPER, false
-                )
-            }
-        }
-    }
-    let parts = Parts {}
-    parts.static_scene = m.end()
 
-    let (fc, fd) = make_file_cabinet_parts(mut m)
-    parts.file_cabinet = fc
-    parts.file_drawer = fd
-    let (bb, bg) = make_battery_parts(mut m)
-    parts.battery_body = bb
-    parts.battery_glow = bg
-    let (ef, eg) = make_exit_parts(mut m)
-    parts.exit_frame = ef
-    parts.exit_glow = eg
-    parts.monster = build_monster(mut m)
+    // Shelving blocks: core + modeled face on every exposed side.
+    cz = 0
+    while cz < MAP_H {
+        cx = 0
+        while cx < MAP_W {
+            if cell_is_wall(cells, cx, cz) {
+                let wx = cell_center(cx)
+                let wz = cell_center(cz)
+                let v = 0.85 + hashf(cx.to_f32(), cz.to_f32(), 0.0) * 0.3
+                m.box(wx, 1.55, wz, 1.72, 3.1, 1.72, col_scaled(col_shelf_dark(), v), Opt { mat: MAT_WOOD, ..Opt {} })
+                let di: i64 = 0
+                while di < 4 {
+                    // dirs (1,0) (-1,0) (0,1) (0,-1), as in models.js.
+                    let dx: i64 = if di == 0 { 1 } else if di == 1 { -1 } else { 0 }
+                    let dz: i64 = if di == 2 { 1 } else if di == 3 { -1 } else { 0 }
+                    if !cell_is_wall(cells, cx + dx, cz + dz) {
+                        // yaw = atan2(dx, dz), spelled out per direction.
+                        let yaw = if di == 0 { PI * 0.5 } else if di == 1 { -PI * 0.5 } else if di == 2 { 0.0 } else { PI }
+                        let seed = (cx * 31 + cz * 17 + di * 101).to_f32()
+                        piece_shelf_face(mut m, wx, wz, yaw, seed)
+                    }
+                    di += 1
+                }
+            }
+            cx += 1
+        }
+        cz += 1
+    }
 
-    ArchiveAssets { mesh: m, parts, lamps, props: prop_count }
+    // Furnishing: props against walls in open cells, deterministic.
+    cz = 1
+    while cz < MAP_H - 1 {
+        cx = 1
+        while cx < MAP_W - 1 {
+            if !cell_is_wall(cells, cx, cz) {
+                let wx = cell_center(cx)
+                let wz = cell_center(cz)
+                let cxf = cx.to_f32()
+                let czf = cz.to_f32()
+                if (cx + cz) % 3 == 0 && hashf(cxf, czf, 11.0) < 0.5 {
+                    let lit = hashf(cxf, czf, 12.0) < 0.34
+                    piece_hanging_lamp(mut m, wx, wz, lit, mut lamps)
+                }
+                // First neighbouring wall in models.js order:
+                // (0,-1) (0,1) (-1,0) (1,0).
+                let dx: i64 = 0
+                let dz: i64 = 0
+                let found = false
+                if cell_is_wall(cells, cx, cz - 1) {
+                    dz = -1
+                    found = true
+                } else if cell_is_wall(cells, cx, cz + 1) {
+                    dz = 1
+                    found = true
+                } else if cell_is_wall(cells, cx - 1, cz) {
+                    dx = -1
+                    found = true
+                } else if cell_is_wall(cells, cx + 1, cz) {
+                    dx = 1
+                    found = true
+                }
+                if found {
+                    // yaw = atan2(-dx, -dz): the piece faces into the room.
+                    let yaw = if dz == -1 { 0.0 } else if dz == 1 { PI } else if dx == -1 { PI * 0.5 } else { -PI * 0.5 }
+                    let dxf = dx.to_f32()
+                    let dzf = dz.to_f32()
+                    let px = wx + dxf * 0.62
+                    let pz = wz + dzf * 0.62
+                    let r = hashf(cxf, czf, 13.0)
+                    let seed = (cx * 13 + cz * 7).to_f32()
+                    if r < 0.10 {
+                        let tilt = (hashf(cxf, czf, 14.0) - 0.5) * 0.4
+                        let stacked = hashf(cxf, czf, 15.0) < 0.5
+                        piece_crate(mut m, px, pz, yaw + tilt, seed, stacked)
+                        add_solid(mut solids, px, pz, 0.70, 0.70, yaw)
+                    } else if r < 0.16 {
+                        piece_card_catalog(mut m, px, pz, yaw, seed)
+                        add_solid(mut solids, px, pz, 1.38, 0.56, yaw)
+                    } else if r < 0.21 {
+                        let lx = wx + dxf * 0.35
+                        let lz = wz + dzf * 0.35
+                        piece_ladder(mut m, lx, lz, yaw, seed)
+                        // Ladder leans out to local z 0.55; centre the
+                        // small AABB halfway along that lean. Local +Z
+                        // in world is (sin yaw, cos yaw).
+                        // small prop: no solid, keeps corridors passable
+                    } else if r < 0.26 {
+                        piece_radiator(mut m, px, pz, yaw, seed)
+                        // small prop: no solid, keeps corridors passable
+                    } else if r < 0.30 {
+                        piece_cart(mut m, wx, wz, yaw + 0.3, seed)
+                        // small prop: no solid, keeps corridors passable
+                    } else if r < 0.34 {
+                        let qx = wx + (hashf(cxf, czf, 16.0) - 0.5)
+                        let qz = wz + (hashf(cxf, czf, 17.0) - 0.5)
+                        piece_paper_pile(mut m, qx, qz, yaw, seed)
+                    } else if r < 0.37 {
+                        let ex = wx + dxf * 0.78
+                        let ez = wz + dzf * 0.78
+                        piece_extinguisher(mut m, ex, ez, yaw, seed)
+                        // small prop: no solid, keeps corridors passable
+                    } else if r < 0.42 {
+                        let tx = wx + dxf * 0.30
+                        let tz = wz + dzf * 0.30
+                        piece_desk_and_chair(mut m, tx, tz, yaw, seed, mut lamps)
+                        // Desk plus the chair pushed back behind it:
+                        // footprint centre sits 0.31 toward the room.
+                        add_solid(mut solids, tx + sinf(yaw) * 0.05, tz + cosf(yaw) * 0.05, 1.50, 0.95, yaw)
+                    }
+                    // Wall-mounted pieces on the shelf face itself.
+                    let r2 = hashf(cxf, czf, 18.0)
+                    if r2 < 0.05 {
+                        piece_wall_clock(mut m, wx + dxf * 0.96, wz + dzf * 0.96, yaw, seed)
+                    } else if r2 < 0.11 {
+                        piece_notice_board(mut m, wx + dxf * 0.96, wz + dzf * 0.96, yaw, seed)
+                    }
+                    // Scattered loose pages on the floor.
+                    if hashf(cxf, czf, 19.0) < 0.22 {
+                        let qx = wx + (hashf(cxf, czf, 20.0) - 0.5) * 1.2
+                        let qz = wz + (hashf(cxf, czf, 21.0) - 0.5) * 1.2
+                        let qyaw = hashf(cxf, czf, 22.0) * PI
+                        m.box(qx, 0.03, qz, 0.30, 0.006, 0.42, col_paper(), Opt { mat: MAT_PAPER, yaw: qyaw, ..Opt {} })
+                    }
+                }
+            }
+            cx += 1
+        }
+        cz += 1
+    }
+    let static_part = m.part_from(static_mark)
+
+    // Dynamic props, each in local space, cut out as its own Part.
+    let mark = m.mark()
+    piece_file_cabinet(mut m)
+    let cabinet = m.part_from(mark)
+    mark = m.mark()
+    piece_battery(mut m)
+    let battery = m.part_from(mark)
+    mark = m.mark()
+    piece_door_frame(mut m)
+    let door_frame = m.part_from(mark)
+    mark = m.mark()
+    piece_door_leaf(mut m, 1.0)
+    let door_leaf_l = m.part_from(mark)
+    mark = m.mark()
+    piece_door_leaf(mut m, -1.0)
+    let door_leaf_r = m.part_from(mark)
+    mark = m.mark()
+    piece_exit_sign(mut m)
+    let exit_sign = m.part_from(mark)
+    let monster = monster_parts(mut m)
+
+    Scene {
+        mesh: m,
+        lamps,
+        solids,
+        static_part,
+        cabinet,
+        battery,
+        door_frame,
+        door_leaf_l,
+        door_leaf_r,
+        exit_sign,
+        monster,
+    }
 }

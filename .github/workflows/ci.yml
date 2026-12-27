@@ -18,8 +18,12 @@ jobs:
         run: BLOOD="$PWD/blood" ./build.sh
       - name: Headless gameplay test
         run: node tools/test.mjs
-      - name: Modeling test
+      - name: Mesh data test
         run: node tools/model-test.mjs
-      - name: Host JS syntax
+      - name: Host JS syntax and shader files
         run: |
           cp docs/host.js /tmp/host.mjs && node --check /tmp/host.mjs
+          test -s docs/shaders/shadow.wgsl
+          test -s docs/shaders/scene.wgsl
+          test -s docs/shaders/post.wgsl
+          ! grep -q 'models\.js' docs/host.js

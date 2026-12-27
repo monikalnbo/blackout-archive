@@ -1,43 +1,97 @@
-# Blackout Archive
+# Blackout Archive · 停电档案馆
 
-[简体中文](README.zh-CN.md)
+[中文说明](README.zh-CN.md)
 
-A first-person 3D horror game written in [Blood](https://blood-lang.org) and
-drawn with WebGPU. Following [hell-house](https://github.com/nearbycoder/hell-house)'s
-architecture, **virtually the entire game lives in Blood** and compiles to a
-single freestanding wasm module with zero host imports:
+A first-person 3D horror game written in [Blood](https://blood-lang.org),
+drawn with WebGPU. Everything except the thinnest possible host shell
+lives in Blood and compiles to one freestanding wasm module that imports
+nothing: the maze, player movement and collision, the thing that hunts
+you (BFS pathfinding over the stacks), flashlight battery and flicker,
+win/lose — and also the procedural modeling of the archive (shelves,
+furniture, props, the thing), furnishing, animation, camera/model/shadow
+matrices, point-light selection, and all audio synthesis (drone, room
+air, fluorescent hum, drips, distant clangs, footsteps, torch clicks,
+paper rustle, the thing's breathing, heartbeat) as PCM the host merely
+plays. The page feeds input, uploads the mesh once, and renders three
+passes from separate WGSL files: torch shadow depth, an HDR scene
+(hemisphere ambient, wide flickering flashlight cone with spill and
+shadowed beam, real point lights for the lit ceiling/desk lamps, glowing
+pickups and exit, emergency-light flash bursts, fog), and a post pass
+(bloom, exposure, gamma, vignette, film grain). No assets.
 
-- Maze, player movement & collision, monster BFS pathfinding & AI, battery, win/lose
-- All procedural 3D modeling (shelves, desks & chairs, card catalogs, ladders, carts, radiators, wall clocks, notice boards, extinguishers, hanging lamps, floor tiles, ceiling beams & pipes)
-- Reusable dynamic mesh `Part`s and an articulated monster (torso / jaw / glowing eyes / arms / legs), animated per frame via `M4` transforms with zero per-frame vertex rebuilding
-- Camera `view_proj` matrix, nearest-12 point light selection, emergency-light flash pattern, smoothed torch flicker, and uniform packing
-- HUD text and stereo PCM audio synthesis (drone, room air, flash-linked fluorescent hum, monster breathing, heartbeat, footsteps, paper rustle, battery click, alert sting, water drips, distant metal clangs)
+**Play:** https://monikalnbo.github.io/blackout-archive/
 
-There is no `models.js`. `docs/shaders/archive.wgsl` handles shading, and
-`docs/host.js` is a thin browser shell that forwards input into wasm and hands
-Blood's finished buffers straight to WebGPU and WebAudio. Zero asset files.
+![Archive corridor: shelves, file cabinet, battery, and it](docs/screenshot.png)
+(needs a WebGPU browser — current Chrome / Edge)
 
-**Play online:** https://monikalnbo.github.io/blackout-archive/
+## Story
 
-![Archive corridor: shelves, file cabinet, battery and the thing](docs/screenshot.png)
-(Needs a WebGPU-capable browser such as current Chrome / Edge.)
+2 a.m., the basement archive loses power. You are the night clerk. Recover
+the five files scattered through the stacks and bring them back to the
+exit. Something walks between the shelves. It hears running and sees
+torchlight — the worse your light flickers, the closer it is.
 
-## Architecture (Layered in Blood, inspired by `hell-house`)
+## Controls
 
-| Layer | File | Responsibility |
-|---|---|---|
-| **Foundation** | `src/math.blood` | `V3`, column-major `M4`, `view_proj`, `std.f32.*`, deterministic hashes, `soft_clip` |
-| **Foundation** | `src/mesh.blood` | Procedural mesh builder (`box` / `cyl` / `lathe` / `ellipsoid` / `rod` / `disc` / `torus`) and `Part { first, count }` slicing |
-| **Modeling** | `src/pieces.blood` | Furniture, props, and reusable dynamic item pieces (file cabinet / battery / exit door) |
-| **Modeling** | `src/body.blood` | Articulated monster anatomy and per-frame pose evaluation (`monster_pose`) |
-| **Modeling** | `src/furnish.blood` | Archive architecture, deterministic placement, lit-lamp collection, and corridor-aligned yaw |
-| **Sim & Audio** | `src/world.blood` | Maze, collision, BFS monster AI, pickups, win/lose, and sound cue triggers |
-| **Sim & Audio** | `src/audio.blood` | Blood stereo PCM synthesizer (ambient beds + 16-voice one-shot pool + soft limiter) |
-| **Presentation** | `src/frame.blood` | Builds `uni`, `mats`, and `draws` per frame, selects nearest 12 point lights, computes emergency flash |
-| **Host ABI** | `src/root.blood` | Wasm FFI surface (`ba_new` / `ba_mesh_len` / `ba_mesh` / `ba_step` / `ba_render` / `ba_read` / `ba_text` / `ba_audio` / `ba_map` / `ba_frame` / `ba_stats`) |
-| **Thin Browser Shell** | `docs/shaders/archive.wgsl` + `docs/host.js` | Standalone WGSL shader and minimal WebGPU / input / DOM HUD / WebAudio PCM output shell |
-| **Tests** | `tools/test.mjs` / `tools/model-test.mjs` | Headless gameplay autopilot and mesh/frame/HUD/PCM-audio verification |
+| Key | Action |
+|---|---|
+| W A S D / arrows | move |
+| Mouse | look (click to capture) |
+| Shift | run (loud) |
+| F | flashlight on/off |
+| R | restart |
+
+Walking over a glowing amber drawer collects a file; green cells refill
+the flashlight. Collect all five, then reach the green exit sign. If it
+touches you, the run ends.
+
+## Architecture
+
+- `src/*.blood` — the game and everything in it. `world.blood` owns the
+  maze (ASCII map), simulation and monster AI; modeling, furnishing and
+  animation of every part (shelf uprights, boards, cornice moulding,
+  books and archive boxes; desk and chair, card catalog, ladder, cart,
+  radiator, wall clock, notice board, extinguisher, hanging lamps, floor
+  tiles, ceiling beams and pipes; file cabinets, batteries, the exit
+  door and the monster as animated dynamic parts) also live in Blood, as
+  do camera/model/shadow matrices, the 12-light selection, torch
+  flicker, HUD message codes and PCM audio synthesis. `root.blood` is
+  the FFI surface: `ba_new`, `ba_mesh_len` / `ba_mesh` (all vertices,
+  11 floats each, copied out once), `ba_step` (input in, draw count
+  out), `ba_read` (globals / model matrices / draws / lights / audio
+  events), `ba_pcm_len` / `ba_pcm`, plus `ba_frame` / `ba_map` for
+  tests. `math.blood` is small f32 helpers. Blood toolchain pinned to
+  0.0.24 in `package.blood`. Materials (wood grain, metal, paper, tile,
+  book cloth, plaster) are procedural in the shader — no textures.
+- `docs/host.js` — the thinnest shell: WebGPU setup, fetch the WGSL
+  files, upload the mesh once, per frame step the game and read back
+  small buffers (globals, lights, matrices, draws, events), render the
+  passes, pointer-lock input, DOM HUD, and play the PCM loops/events
+  Blood synthesized. No modeling, matrix math, light selection or
+  waveform synthesis in JS. The API layout is documented at the top of
+  the file.
+- `docs/shaders/` — `shadow.wgsl` (1024 torch shadow depth),
+  `scene.wgsl` (HDR lighting into rgba16float, PCF shadow on the torch
+  beam), `post.wgsl` (bloom, exposure, gamma, vignette, grain).
+- `docs/blackout.wasm` — checked in so GitHub Pages serves the game
+  without a build step. Rebuild with `./build.sh` (needs Blood 0.0.24
+  and LLD).
+- `tools/test.mjs` — headless gameplay test: instantiates the wasm in
+  Node, checks mesh/step/read/PCM, reads the maze back, and autopilots
+  (BFS + steering through the real input surface) to a file, asserting
+  movement, collision, monster patrol, pickup/restart events.
+  `tools/model-test.mjs` validates the mesh data itself (vertex count,
+  material coverage, finite coordinates, draw ranges, finite matrices).
+  CI builds the wasm from source and runs both.
+
+The Blood + WebGPU route and the modeling approach (primitive meshes,
+furniture modeled piece by piece, furnishing separate from modeling,
+material system — here implemented in Blood itself) were learned from
+studying
+[hell-house](https://github.com/nearbycoder/hell-house); story, map,
+models, code and audio here are original, no assets reused.
 
 ## License
 
-APACHENC-1.0 (Apache-2.0 + NO CLAUDE) — source-available, see [LICENSE](LICENSE).
+APACHENC-1.0 (Apache-2.0 + NO CLAUDE) — source-available, see
+[LICENSE](LICENSE). Not OSI open source.

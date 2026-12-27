@@ -1,12 +1,22 @@
 namespace ba
 
-// Procedural mesh builder modeled after hell-house's src/mesh.blood.
-// All static and dynamic geometry is built once in Blood and stored in one
-// vertex buffer; dynamic objects are `Part` ranges drawn with M4 transforms.
+// Procedural mesh builder: primitives (box, cylinder, lathe, ellipsoid,
+// rod, disc, torus) emitted into one flat vertex buffer, plus a placer
+// that stands a locally-modelled piece somewhere in the room.
 //
-// Vertex format: [x,y,z, nx,ny,nz, r,g,b, emissive, mat] (11 floats).
-
-pub const STRIDE: u64 = 11
+// Vertex format is 11 floats: [x, y, z, nx, ny, nz, r, g, b, em, mat].
+// em is emissive strength, mat a material id the fragment shader shades
+// procedurally (wood grain, tile, paper, ...); there are no textures.
+//
+// Every primitive takes local coordinates and is transformed by the
+// mesh's current xf (identity unless push_xf installed one); normals go
+// through xf.dir and are renormalized. A primitive's own Euler angles
+// in Opt rotate it around its centre, roll (Z) first, then pitch (X),
+// then yaw (Y), with the yaw convention from math.blood.
+//
+// Winding is counter-clockwise seen from outside, so back-face culling
+// keeps the outward surface. Normals are analytic (radial on round
+// parts, face normals on flat parts), not flat-shaded from the winding.
 
 pub const MAT_PLAIN: f32 = 0.0
 pub const MAT_WOOD: f32 = 1.0
@@ -18,285 +28,410 @@ pub const MAT_PLASTER: f32 = 6.0
 pub const MAT_STONE: f32 = 7.0
 
 @derive(Copy)
-pub struct Part { first: u32 = 0, count: u32 = 0 }
+pub struct Col {
+    r: f32 = 1.0
+    g: f32 = 1.0
+    b: f32 = 1.0
+}
 
+pub fn col(r: f32, g: f32, b: f32) -> Col { Col { r, g, b } }
+
+/// Per-primitive options; build with Opt { yaw: 0.5, mat: MAT_WOOD, ..Opt {} }
+/// or mutate a copy. seg is the round-part segment count, tube the torus
+/// tube segment count, r_top a cylinder's top radius (-1 = same as the
+/// bottom), open drops end caps, open_back drops a box's -Z and -Y faces
+/// (for shelves and cabinets seen from the front), sx/sz ellipse-scale a
+/// lathe profile.
 @derive(Copy)
-pub struct Was { origin: V3, yaw: f32, active: bool }
+pub struct Opt {
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    roll: f32 = 0.0
+    em: f32 = 0.0
+    mat: f32 = 0.0
+    seg: u32 = 12
+    tube: u32 = 6
+    r_top: f32 = -1.0
+    open: bool = false
+    open_back: bool = false
+    sx: f32 = 1.0
+    sz: f32 = 1.0
+}
+
+/// A run of vertices inside a Mesh, for drawing one part on its own
+/// (a door that swings, a lamp that flickers): first vertex + count.
+@derive(Copy)
+pub struct Part {
+    first: u32 = 0
+    count: u32 = 0
+}
 
 pub struct Mesh {
     data: Vec<f32> = []
-    mark: u64 = 0
-    origin: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
-    yaw: f32 = 0.0
-    active: bool = false
+    xf: M4 = M4.id()
+    stack: Vec<M4> = []
 }
 
+/// A mesh with room for roughly 800k vertices reserved up front, so
+/// building a whole room does not keep reallocating the buffer.
 pub fn Mesh.new() -> Mesh {
-    Mesh { data: Vec.with_capacity<f32>(2000000) }
-}
-pub fn Mesh.count(m: Mesh) -> u64 { m.data.len() / STRIDE }
-pub fn Mesh.begin(mut m: Mesh) { m.mark = m.data.len() / STRIDE }
-pub fn Mesh.end(m: Mesh) -> Part {
-    Part { first: m.mark.to_u32(), count: (m.data.len() / STRIDE - m.mark).to_u32() }
+    Mesh { data: Vec.with_capacity<f32>(9000000), xf: M4.id(), stack: [] }
 }
 
-/// Push a local-space placement frame (model facing +Z at origin, then stand at `p` with `yaw`).
-pub fn Mesh.stand(mut m: Mesh, p: V3, yaw: f32) -> Was {
-    let was = Was { origin: m.origin, yaw: m.yaw, active: m.active }
-    let rotated = if m.active { rot_euler(p, m.yaw, 0.0, 0.0) } else { p }
-    m.origin = if m.active { m.origin.add(rotated) } else { p }
-    m.yaw = if m.active { m.yaw + yaw } else { yaw }
-    m.active = true
-    was
-}
-pub fn Mesh.back(mut m: Mesh, was: Was) {
-    m.origin = was.origin
-    m.yaw = was.yaw
-    m.active = was.active
+/// Current vertex count; remember it before building a part.
+pub fn Mesh.mark(m: Mesh) -> u32 { (m.data.len() / 11).to_u32() }
+
+/// The part built since an earlier mark.
+pub fn Mesh.part_from(m: Mesh, mark: u32) -> Part {
+    Part { first: mark, count: m.mark() - mark }
 }
 
-priv fn Mesh.push_v(mut m: Mesh, p: V3, n: V3, col: V3, em: f32, mat: f32) {
-    let wp = if m.active { m.origin.add(rot_euler(p, m.yaw, 0.0, 0.0)) } else { p }
-    let wn = if m.active { rot_euler(n, m.yaw, 0.0, 0.0) } else { n }
+/// Install a transform for what is built next: the new xf is
+/// m.xf.mul(xf), so xf is applied in local space first and the
+/// previously installed transform still wraps it. pop_xf restores.
+pub fn Mesh.push_xf(mut m: Mesh, xf: M4) {
+    m.stack.push(m.xf)
+    m.xf = m.xf.mul(xf)
+}
+
+pub fn Mesh.pop_xf(mut m: Mesh) {
+    m.xf = m.stack.pop() ?? m.xf
+}
+
+priv fn mesh_vert(mut m: Mesh, p: V3, n: V3, c: Col, o: Opt) {
+    let wp = m.xf.pt(p)
+    let wn = m.xf.dir(n).norm()
     m.data.push(wp.x)
     m.data.push(wp.y)
     m.data.push(wp.z)
     m.data.push(wn.x)
     m.data.push(wn.y)
     m.data.push(wn.z)
-    m.data.push(col.x)
-    m.data.push(col.y)
-    m.data.push(col.z)
-    m.data.push(em)
-    m.data.push(mat)
+    m.data.push(c.r)
+    m.data.push(c.g)
+    m.data.push(c.b)
+    m.data.push(o.em)
+    m.data.push(o.mat)
 }
 
-pub fn Mesh.tri(mut m: Mesh, a: V3, b: V3, c: V3, col: V3, em: f32, mat: f32) {
+priv fn mesh_tri_n(mut m: Mesh, a: V3, b: V3, c: V3, col: Col, o: Opt, n: V3) {
+    mesh_vert(mut m, a, n, col, o)
+    mesh_vert(mut m, b, n, col, o)
+    mesh_vert(mut m, c, n, col, o)
+}
+
+priv fn mesh_quad_n(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, col: Col, o: Opt, n: V3) {
+    mesh_tri_n(mut m, a, b, c, col, o, n)
+    mesh_tri_n(mut m, a, c, d, col, o, n)
+}
+
+/// Quad with a normal per corner, for round parts that shade smooth
+/// across segment seams instead of faceting.
+priv fn mesh_quad_n4(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, col: Col, o: Opt, na: V3, nb: V3, nc: V3, nd: V3) {
+    mesh_vert(mut m, a, na, col, o)
+    mesh_vert(mut m, b, nb, col, o)
+    mesh_vert(mut m, c, nc, col, o)
+    mesh_vert(mut m, a, na, col, o)
+    mesh_vert(mut m, c, nc, col, o)
+    mesh_vert(mut m, d, nd, col, o)
+}
+
+/// One triangle in local coordinates; the normal comes from the winding.
+pub fn Mesh.tri(mut m: Mesh, a: V3, b: V3, c: V3, col: Col, o: Opt) {
     let n = b.sub(a).cross(c.sub(a)).norm()
-    m.push_v(a, n, col, em, mat)
-    m.push_v(b, n, col, em, mat)
-    m.push_v(c, n, col, em, mat)
-}
-pub fn Mesh.tri_n(mut m: Mesh, a: V3, b: V3, c: V3, n: V3, col: V3, em: f32, mat: f32) {
-    m.push_v(a, n, col, em, mat)
-    m.push_v(b, n, col, em, mat)
-    m.push_v(c, n, col, em, mat)
-}
-pub fn Mesh.quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, col: V3, em: f32, mat: f32) {
-    let n = b.sub(a).cross(c.sub(a)).norm()
-    m.push_v(a, n, col, em, mat)
-    m.push_v(b, n, col, em, mat)
-    m.push_v(c, n, col, em, mat)
-    m.push_v(a, n, col, em, mat)
-    m.push_v(c, n, col, em, mat)
-    m.push_v(d, n, col, em, mat)
-}
-pub fn Mesh.quad_n(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, n: V3, col: V3, em: f32, mat: f32) {
-    m.push_v(a, n, col, em, mat)
-    m.push_v(b, n, col, em, mat)
-    m.push_v(c, n, col, em, mat)
-    m.push_v(a, n, col, em, mat)
-    m.push_v(c, n, col, em, mat)
-    m.push_v(d, n, col, em, mat)
+    mesh_tri_n(mut m, a, b, c, col, o, n)
 }
 
-priv fn box_pt(c: V3, h: V3, ix: f32, iy: f32, iz: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
-    c.add(rot_euler(v3(ix * h.x, iy * h.y, iz * h.z), yaw, pitch, roll))
+/// One quad (a, b, c, d around the rim) in local coordinates.
+pub fn Mesh.quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, col: Col, o: Opt) {
+    m.tri(a, b, c, col, o)
+    m.tri(a, c, d, col, o)
 }
 
-/// Axis box with optional Euler rotation. `open_back` skips only the -Z back face.
-pub fn Mesh.box_r(mut m: Mesh, c: V3, s: V3, col: V3, yaw: f32, pitch: f32, roll: f32, em: f32, mat: f32, open_back: bool) {
-    let h = s.mul(0.5)
-    // +Z
-    m.quad_n(
-        box_pt(c, h, -1.0, -1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, -1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, 1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, -1.0, 1.0, 1.0, yaw, pitch, roll),
-        rot_euler(v3(0.0, 0.0, 1.0), yaw, pitch, roll), col, em, mat
-    )
-    // -Z
-    if !open_back {
-        m.quad_n(
-            box_pt(c, h, 1.0, -1.0, -1.0, yaw, pitch, roll),
-            box_pt(c, h, -1.0, -1.0, -1.0, yaw, pitch, roll),
-            box_pt(c, h, -1.0, 1.0, -1.0, yaw, pitch, roll),
-            box_pt(c, h, 1.0, 1.0, -1.0, yaw, pitch, roll),
-            rot_euler(v3(0.0, 0.0, -1.0), yaw, pitch, roll), col, em, mat
-        )
+/// The primitive's own Euler rotation: roll, then pitch, then yaw.
+priv fn mesh_rot(o: Opt) -> M4 {
+    M4.rot_y(o.yaw).mul(M4.rot_x(o.pitch)).mul(M4.rot_z(o.roll))
+}
+
+/// A point modelled around a primitive's centre, rotated and placed.
+priv fn mesh_place(center: V3, rot: M4, p: V3) -> V3 {
+    center.add(rot.dir(p))
+}
+
+priv fn mesh_seg(o: Opt) -> u32 { if o.seg < 3 { 3 } else { o.seg } }
+
+priv fn mesh_angle(i: u32, seg: u32) -> f32 {
+    i.to_f32() / seg.to_f32() * TAU
+}
+
+priv fn mesh_face(mut m: Mesh, center: V3, rot: M4, a: V3, b: V3, c: V3, d: V3, n: V3, col: Col, o: Opt) {
+    mesh_quad_n(mut m,
+        mesh_place(center, rot, a), mesh_place(center, rot, b),
+        mesh_place(center, rot, c), mesh_place(center, rot, d),
+        col, o, rot.dir(n))
+}
+
+/// Axis box of size (sx, sy, sz) around its centre. open_back skips
+/// the -Z and -Y faces.
+pub fn Mesh.box(mut m: Mesh, cx: f32, cy: f32, cz: f32, sx: f32, sy: f32, sz: f32, col: Col, o: Opt) {
+    let c = v3(cx, cy, cz)
+    let rot = mesh_rot(o)
+    let hx = sx * 0.5
+    let hy = sy * 0.5
+    let hz = sz * 0.5
+    mesh_face(mut m, c, rot,
+        v3(-hx, -hy, hz), v3(hx, -hy, hz), v3(hx, hy, hz), v3(-hx, hy, hz),
+        v3(0.0, 0.0, 1.0), col, o)
+    if !o.open_back {
+        mesh_face(mut m, c, rot,
+            v3(hx, -hy, -hz), v3(-hx, -hy, -hz), v3(-hx, hy, -hz), v3(hx, hy, -hz),
+            v3(0.0, 0.0, -1.0), col, o)
     }
-    // +X
-    m.quad_n(
-        box_pt(c, h, 1.0, -1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, -1.0, -1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, 1.0, -1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, 1.0, 1.0, yaw, pitch, roll),
-        rot_euler(v3(1.0, 0.0, 0.0), yaw, pitch, roll), col, em, mat
-    )
-    // -X
-    m.quad_n(
-        box_pt(c, h, -1.0, -1.0, -1.0, yaw, pitch, roll),
-        box_pt(c, h, -1.0, -1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, -1.0, 1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, -1.0, 1.0, -1.0, yaw, pitch, roll),
-        rot_euler(v3(-1.0, 0.0, 0.0), yaw, pitch, roll), col, em, mat
-    )
-    // +Y
-    m.quad_n(
-        box_pt(c, h, -1.0, 1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, 1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, 1.0, -1.0, yaw, pitch, roll),
-        box_pt(c, h, -1.0, 1.0, -1.0, yaw, pitch, roll),
-        rot_euler(v3(0.0, 1.0, 0.0), yaw, pitch, roll), col, em, mat
-    )
-    // -Y
-    m.quad_n(
-        box_pt(c, h, -1.0, -1.0, -1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, -1.0, -1.0, yaw, pitch, roll),
-        box_pt(c, h, 1.0, -1.0, 1.0, yaw, pitch, roll),
-        box_pt(c, h, -1.0, -1.0, 1.0, yaw, pitch, roll),
-        rot_euler(v3(0.0, -1.0, 0.0), yaw, pitch, roll), col, em, mat
-    )
-}
-pub fn Mesh.box(mut m: Mesh, c: V3, s: V3, col: V3, em: f32, mat: f32) {
-    m.box_r(c, s, col, 0.0, 0.0, 0.0, em, mat, false)
+    mesh_face(mut m, c, rot,
+        v3(hx, -hy, hz), v3(hx, -hy, -hz), v3(hx, hy, -hz), v3(hx, hy, hz),
+        v3(1.0, 0.0, 0.0), col, o)
+    mesh_face(mut m, c, rot,
+        v3(-hx, -hy, -hz), v3(-hx, -hy, hz), v3(-hx, hy, hz), v3(-hx, hy, -hz),
+        v3(-1.0, 0.0, 0.0), col, o)
+    mesh_face(mut m, c, rot,
+        v3(-hx, hy, hz), v3(hx, hy, hz), v3(hx, hy, -hz), v3(-hx, hy, -hz),
+        v3(0.0, 1.0, 0.0), col, o)
+    if !o.open_back {
+        mesh_face(mut m, c, rot,
+            v3(-hx, -hy, -hz), v3(hx, -hy, -hz), v3(hx, -hy, hz), v3(-hx, -hy, hz),
+            v3(0.0, -1.0, 0.0), col, o)
+    }
 }
 
-priv fn cyl_pt(c: V3, ang: f32, rr: f32, yy: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
-    c.add(rot_euler(v3(cosf(ang) * rr, yy, sinf(ang) * rr), yaw, pitch, roll))
-}
-
-/// Vertical cylinder (optionally tapered), rotatable.
-pub fn Mesh.cyl(mut m: Mesh, c: V3, r: f32, r_top: f32, h: f32, seg: u32, col: V3, yaw: f32, pitch: f32, roll: f32, em: f32, mat: f32, capped: bool) {
+/// Vertical cylinder of radius r and height h around its centre;
+/// r_top >= 0 tapers it (0 makes a cone), open drops the end caps.
+pub fn Mesh.cyl(mut m: Mesh, cx: f32, cy: f32, cz: f32, r: f32, h: f32, col: Col, o: Opt) {
+    let c = v3(cx, cy, cz)
+    let rot = mesh_rot(o)
+    let seg = mesh_seg(o)
+    let rt = if o.r_top >= 0.0 { o.r_top } else { r }
     let hy = h * 0.5
-    let up = rot_euler(v3(0.0, 1.0, 0.0), yaw, pitch, roll)
-    let dn = rot_euler(v3(0.0, -1.0, 0.0), yaw, pitch, roll)
-    let top_c = c.add(rot_euler(v3(0.0, hy, 0.0), yaw, pitch, roll))
-    let bot_c = c.add(rot_euler(v3(0.0, -hy, 0.0), yaw, pitch, roll))
-    for i in 0u32..seg {
-        let a0 = i.to_f32() / seg.to_f32() * TAU
-        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
-        let am = (a0 + a1) * 0.5
-        let n = rot_euler(v3(cosf(am), 0.0, sinf(am)), yaw, pitch, roll)
-        m.quad_n(
-            cyl_pt(c, a0, r, -hy, yaw, pitch, roll),
-            cyl_pt(c, a1, r, -hy, yaw, pitch, roll),
-            cyl_pt(c, a1, r_top, hy, yaw, pitch, roll),
-            cyl_pt(c, a0, r_top, hy, yaw, pitch, roll),
-            n, col, em, mat
-        )
-        if capped {
-            m.tri_n(top_c, cyl_pt(c, a0, r_top, hy, yaw, pitch, roll), cyl_pt(c, a1, r_top, hy, yaw, pitch, roll), up, col, em, mat)
-            m.tri_n(bot_c, cyl_pt(c, a1, r, -hy, yaw, pitch, roll), cyl_pt(c, a0, r, -hy, yaw, pitch, roll), dn, col, em, mat)
+    let slope = (r - rt) / maxf(h, 0.0001)
+    for i in 0u64..seg.to_u64() {
+        let a0 = mesh_angle(i.to_u32(), seg)
+        let a1 = mesh_angle(i.to_u32() + 1, seg)
+        let p00 = mesh_place(c, rot, v3(cosf(a0) * r, -hy, sinf(a0) * r))
+        let p01 = mesh_place(c, rot, v3(cosf(a0) * rt, hy, sinf(a0) * rt))
+        let p11 = mesh_place(c, rot, v3(cosf(a1) * rt, hy, sinf(a1) * rt))
+        let p10 = mesh_place(c, rot, v3(cosf(a1) * r, -hy, sinf(a1) * r))
+        let n0 = rot.dir(v3(cosf(a0), slope, sinf(a0)))
+        let n1 = rot.dir(v3(cosf(a1), slope, sinf(a1)))
+        mesh_quad_n4(mut m, p00, p01, p11, p10, col, o, n0, n0, n1, n1)
+        if !o.open {
+            let top = mesh_place(c, rot, v3(0.0, hy, 0.0))
+            mesh_tri_n(mut m, top, p11, p01, col, o, rot.dir(v3(0.0, 1.0, 0.0)))
+            let bot = mesh_place(c, rot, v3(0.0, -hy, 0.0))
+            mesh_tri_n(mut m, bot, p00, p10, col, o, rot.dir(v3(0.0, -1.0, 0.0)))
         }
     }
 }
 
-priv fn lathe_pt(c: V3, ang: f32, r: f32, yy: f32, sx: f32, sz: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
-    c.add(rot_euler(v3(cosf(ang) * r * sx, yy, sinf(ang) * r * sz), yaw, pitch, roll))
-}
-
-/// Lathe: `prof` is [radius, y, radius, y, ...] bottom to top.
-pub fn Mesh.lathe(mut m: Mesh, c: V3, prof: [f32], seg: u32, sx: f32, sz: f32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
-    let rows = prof.len() / 2
-    for j in 0u64..(rows - 1) {
+/// Surface of revolution: prof is [r0, y0, r1, y1, ...] from bottom to
+/// top, y relative to the centre. A radius of 0 closes that end to a
+/// point. sx/sz ellipse-scale the profile. Turned legs, bottles, lamps.
+pub fn Mesh.lathe(mut m: Mesh, cx: f32, cy: f32, cz: f32, prof: [f32], col: Col, o: Opt) {
+    let c = v3(cx, cy, cz)
+    let rot = mesh_rot(o)
+    let seg = mesh_seg(o)
+    let bands = prof.len() / 2
+    if bands < 2 { return }
+    for j in 0u64..bands - 1 {
         let r0 = prof[j * 2]
         let y0 = prof[j * 2 + 1]
         let r1 = prof[j * 2 + 2]
         let y1 = prof[j * 2 + 3]
-        for i in 0u32..seg {
-            let a0 = i.to_f32() / seg.to_f32() * TAU
-            let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
-            m.quad(
-                lathe_pt(c, a0, r0, y0, sx, sz, yaw, pitch, roll),
-                lathe_pt(c, a1, r0, y0, sx, sz, yaw, pitch, roll),
-                lathe_pt(c, a1, r1, y1, sx, sz, yaw, pitch, roll),
-                lathe_pt(c, a0, r1, y1, sx, sz, yaw, pitch, roll),
-                col, em, mat
-            )
+        for i in 0u64..seg.to_u64() {
+            let a0 = mesh_angle(i.to_u32(), seg)
+            let a1 = mesh_angle(i.to_u32() + 1, seg)
+            let p00 = mesh_place(c, rot, v3(cosf(a0) * r0 * o.sx, y0, sinf(a0) * r0 * o.sz))
+            let p01 = mesh_place(c, rot, v3(cosf(a0) * r1 * o.sx, y1, sinf(a0) * r1 * o.sz))
+            let p11 = mesh_place(c, rot, v3(cosf(a1) * r1 * o.sx, y1, sinf(a1) * r1 * o.sz))
+            let p10 = mesh_place(c, rot, v3(cosf(a1) * r0 * o.sx, y0, sinf(a1) * r0 * o.sz))
+            // Profile tangent (dr, dy) tilts the normal: a band that
+            // runs inward at the top faces up, one that flares faces down.
+            let dy = y1 - y0
+            let n0 = rot.dir(v3(cosf(a0) * dy / o.sx, r0 - r1, sinf(a0) * dy / o.sz))
+            let n1 = rot.dir(v3(cosf(a1) * dy / o.sx, r0 - r1, sinf(a1) * dy / o.sz))
+            mesh_quad_n4(mut m, p00, p01, p11, p10, col, o, n0, n0, n1, n1)
         }
     }
 }
 
-priv fn ellip_pt(c: V3, th: f32, ph: f32, rx: f32, ry: f32, rz: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
-    c.add(rot_euler(v3(cosf(ph) * sinf(th) * rx, cosf(th) * ry, sinf(ph) * sinf(th) * rz), yaw, pitch, roll))
-}
-
-/// Smooth-ish ellipsoid primitive.
-pub fn Mesh.ellipsoid(mut m: Mesh, c: V3, rx: f32, ry: f32, rz: f32, seg: u32, rings: u32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
-    for j in 0u32..rings {
+/// Ellipsoid with radii (rx, ry, rz). seg segments around, and
+/// max(4, seg - 3) rings pole to pole.
+pub fn Mesh.ellipsoid(mut m: Mesh, cx: f32, cy: f32, cz: f32, rx: f32, ry: f32, rz: f32, col: Col, o: Opt) {
+    let c = v3(cx, cy, cz)
+    let rot = mesh_rot(o)
+    let seg = mesh_seg(o)
+    let rings = if seg > 7 { seg - 3 } else { 4 }
+    for j in 0u64..rings.to_u64() {
         let t0 = j.to_f32() / rings.to_f32() * PI
         let t1 = (j + 1).to_f32() / rings.to_f32() * PI
-        for i in 0u32..seg {
-            let p0 = i.to_f32() / seg.to_f32() * TAU
-            let p1 = (i + 1).to_f32() / seg.to_f32() * TAU
-            m.quad(
-                ellip_pt(c, t0, p0, rx, ry, rz, yaw, pitch, roll),
-                ellip_pt(c, t0, p1, rx, ry, rz, yaw, pitch, roll),
-                ellip_pt(c, t1, p1, rx, ry, rz, yaw, pitch, roll),
-                ellip_pt(c, t1, p0, rx, ry, rz, yaw, pitch, roll),
-                col, em, mat
-            )
+        for i in 0u64..seg.to_u64() {
+            let p0 = mesh_angle(i.to_u32(), seg)
+            let p1 = mesh_angle(i.to_u32() + 1, seg)
+            let q00 = mesh_place(c, rot, v3(cosf(p0) * sinf(t0) * rx, cosf(t0) * ry, sinf(p0) * sinf(t0) * rz))
+            let q01 = mesh_place(c, rot, v3(cosf(p1) * sinf(t0) * rx, cosf(t0) * ry, sinf(p1) * sinf(t0) * rz))
+            let q11 = mesh_place(c, rot, v3(cosf(p1) * sinf(t1) * rx, cosf(t1) * ry, sinf(p1) * sinf(t1) * rz))
+            let q10 = mesh_place(c, rot, v3(cosf(p0) * sinf(t1) * rx, cosf(t1) * ry, sinf(p0) * sinf(t1) * rz))
+            let n00 = rot.dir(v3(cosf(p0) * sinf(t0) / rx, cosf(t0) / ry, sinf(p0) * sinf(t0) / rz))
+            let n01 = rot.dir(v3(cosf(p1) * sinf(t0) / rx, cosf(t0) / ry, sinf(p1) * sinf(t0) / rz))
+            let n11 = rot.dir(v3(cosf(p1) * sinf(t1) / rx, cosf(t1) / ry, sinf(p1) * sinf(t1) / rz))
+            let n10 = rot.dir(v3(cosf(p0) * sinf(t1) / rx, cosf(t1) / ry, sinf(p0) * sinf(t1) / rz))
+            mesh_quad_n4(mut m, q00, q01, q11, q10, col, o, n00, n01, n11, n10)
         }
     }
 }
 
-priv fn rod_pt(cc: V3, u: V3, w: V3, ang: f32, r: f32) -> V3 {
-    cc.add(u.mul(cosf(ang) * r)).add(w.mul(sinf(ang) * r))
-}
-
-/// Tapered rod / limb / pipe between two points.
-pub fn Mesh.rod(mut m: Mesh, a: V3, b: V3, r0: f32, r1: f32, seg: u32, col: V3, em: f32, mat: f32) {
-    let axis = b.sub(a).norm()
-    let helper = if absf(axis.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
-    let u = axis.cross(helper).norm()
-    let w = axis.cross(u)
-    for i in 0u32..seg {
-        let a0 = i.to_f32() / seg.to_f32() * TAU
-        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
-        m.quad(rod_pt(a, u, w, a0, r0), rod_pt(a, u, w, a1, r0), rod_pt(b, u, w, a1, r1), rod_pt(b, u, w, a0, r1), col, em, mat)
-    }
-    if r1 > 0.001 {
-        for i in 0u32..seg {
-            let a0 = i.to_f32() / seg.to_f32() * TAU
-            let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
-            m.tri_n(b, rod_pt(b, u, w, a0, r1), rod_pt(b, u, w, a1, r1), axis, col, em, mat)
+/// Tapered rod from a to b, radius r0 at a and r1 at b, with end caps
+/// unless open. Limbs, pipes, chair legs, handles. The Opt Euler
+/// angles do not apply; the endpoints already say where it goes.
+pub fn Mesh.rod(mut m: Mesh, a: V3, b: V3, r0: f32, r1: f32, col: Col, o: Opt) {
+    let axis = b.sub(a)
+    let len = axis.len()
+    if len < 0.000001 { return }
+    let dir = axis.mul(1.0 / len)
+    let helper = if absf(dir.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let u = dir.cross(helper).norm()
+    let w = dir.cross(u)
+    let seg = mesh_seg(o)
+    let slope = (r1 - r0) / len
+    for i in 0u64..seg.to_u64() {
+        let a0 = mesh_angle(i.to_u32(), seg)
+        let a1 = mesh_angle(i.to_u32() + 1, seg)
+        let d0 = u.mul(cosf(a0)).add(w.mul(sinf(a0)))
+        let d1 = u.mul(cosf(a1)).add(w.mul(sinf(a1)))
+        let p00 = a.add(d0.mul(r0))
+        let p10 = a.add(d1.mul(r0))
+        let p11 = b.add(d1.mul(r1))
+        let p01 = b.add(d0.mul(r1))
+        let n0 = d0.sub(dir.mul(slope))
+        let n1 = d1.sub(dir.mul(slope))
+        mesh_quad_n4(mut m, p00, p10, p11, p01, col, o, n0, n1, n1, n0)
+        if !o.open {
+            if r1 > 0.001 { mesh_tri_n(mut m, b, p01, p11, col, o, dir) }
+            if r0 > 0.001 { mesh_tri_n(mut m, a, p10, p00, col, o, dir.mul(-1.0)) }
         }
     }
 }
 
-/// Flat disc facing +Z in local space.
-pub fn Mesh.disc(mut m: Mesh, c: V3, r: f32, seg: u32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
-    let n = rot_euler(v3(0.0, 0.0, 1.0), yaw, pitch, roll)
-    for i in 0u32..seg {
-        let a0 = i.to_f32() / seg.to_f32() * TAU
-        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
-        let p0 = c.add(rot_euler(v3(cosf(a0) * r, sinf(a0) * r, 0.0), yaw, pitch, roll))
-        let p1 = c.add(rot_euler(v3(cosf(a1) * r, sinf(a1) * r, 0.0), yaw, pitch, roll))
-        m.tri_n(c, p0, p1, n, col, em, mat)
+/// Flat disc of radius r in the XY plane, facing +Z (before Euler
+/// rotation). Single-sided: turn it around for the other side.
+pub fn Mesh.disc(mut m: Mesh, cx: f32, cy: f32, cz: f32, r: f32, col: Col, o: Opt) {
+    let c = v3(cx, cy, cz)
+    let rot = mesh_rot(o)
+    let seg = mesh_seg(o)
+    let n = rot.dir(v3(0.0, 0.0, 1.0))
+    for i in 0u64..seg.to_u64() {
+        let a0 = mesh_angle(i.to_u32(), seg)
+        let a1 = mesh_angle(i.to_u32() + 1, seg)
+        let p0 = mesh_place(c, rot, v3(cosf(a0) * r, sinf(a0) * r, 0.0))
+        let p1 = mesh_place(c, rot, v3(cosf(a1) * r, sinf(a1) * r, 0.0))
+        mesh_tri_n(mut m, c, p0, p1, col, o, n)
     }
 }
 
-priv fn torus_pt(c: V3, big_r: f32, r: f32, a: f32, b: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
-    let rr = big_r + r * cosf(b)
-    c.add(rot_euler(v3(rr * cosf(a), rr * sinf(a), r * sinf(b)), yaw, pitch, roll))
-}
-
-/// Torus centered at `c` lying in the XY plane before rotation.
-pub fn Mesh.torus(mut m: Mesh, c: V3, big_r: f32, r: f32, seg: u32, tube: u32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
-    for i in 0u32..seg {
-        let a0 = i.to_f32() / seg.to_f32() * TAU
-        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
-        for j in 0u32..tube {
-            let b0 = j.to_f32() / tube.to_f32() * TAU
-            let b1 = (j + 1).to_f32() / tube.to_f32() * TAU
-            m.quad(
-                torus_pt(c, big_r, r, a0, b0, yaw, pitch, roll),
-                torus_pt(c, big_r, r, a1, b0, yaw, pitch, roll),
-                torus_pt(c, big_r, r, a1, b1, yaw, pitch, roll),
-                torus_pt(c, big_r, r, a0, b1, yaw, pitch, roll),
-                col, em, mat
-            )
+/// Torus in the XY plane: ring radius R, tube radius r, seg segments
+/// around the ring and tube segments around the tube.
+pub fn Mesh.torus(mut m: Mesh, cx: f32, cy: f32, cz: f32, big_r: f32, r: f32, col: Col, o: Opt) {
+    let c = v3(cx, cy, cz)
+    let rot = mesh_rot(o)
+    let seg = mesh_seg(o)
+    let tube = if o.tube < 3 { 3 } else { o.tube }
+    for i in 0u64..seg.to_u64() {
+        let a0 = mesh_angle(i.to_u32(), seg)
+        let a1 = mesh_angle(i.to_u32() + 1, seg)
+        for j in 0u64..tube.to_u64() {
+            let b0 = mesh_angle(j.to_u32(), tube)
+            let b1 = mesh_angle(j.to_u32() + 1, tube)
+            let q00 = mesh_place(c, rot, v3((big_r + r * cosf(b0)) * cosf(a0), (big_r + r * cosf(b0)) * sinf(a0), r * sinf(b0)))
+            let q10 = mesh_place(c, rot, v3((big_r + r * cosf(b0)) * cosf(a1), (big_r + r * cosf(b0)) * sinf(a1), r * sinf(b0)))
+            let q11 = mesh_place(c, rot, v3((big_r + r * cosf(b1)) * cosf(a1), (big_r + r * cosf(b1)) * sinf(a1), r * sinf(b1)))
+            let q01 = mesh_place(c, rot, v3((big_r + r * cosf(b1)) * cosf(a0), (big_r + r * cosf(b1)) * sinf(a0), r * sinf(b1)))
+            let n00 = rot.dir(v3(cosf(b0) * cosf(a0), cosf(b0) * sinf(a0), sinf(b0)))
+            let n10 = rot.dir(v3(cosf(b0) * cosf(a1), cosf(b0) * sinf(a1), sinf(b0)))
+            let n11 = rot.dir(v3(cosf(b1) * cosf(a1), cosf(b1) * sinf(a1), sinf(b1)))
+            let n01 = rot.dir(v3(cosf(b1) * cosf(a0), cosf(b1) * sinf(a0), sinf(b1)))
+            mesh_quad_n4(mut m, q00, q10, q11, q01, col, o, n00, n10, n11, n01)
         }
     }
+}
+
+/// Stands a locally-modelled piece at (x, y, z) turned by yaw: model
+/// the piece facing +Z around the origin, then place it. Primitive
+/// calls take local coordinates; the placer's yaw is added to the
+/// primitive's own yaw. Call as p.box(mut mesh, ...).
+@derive(Copy)
+pub struct Placer {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    yaw: f32 = 0.0
+}
+
+pub fn placer(x: f32, z: f32, yaw: f32) -> Placer {
+    Placer { x, y: 0.0, z, yaw }
+}
+
+pub fn placer_y(x: f32, y: f32, z: f32, yaw: f32) -> Placer {
+    Placer { x, y, z, yaw }
+}
+
+/// A local point in world coordinates.
+pub fn Placer.pt(p: Placer, lx: f32, ly: f32, lz: f32) -> V3 {
+    let c = cosf(p.yaw)
+    let s = sinf(p.yaw)
+    v3(p.x + lx * c + lz * s, p.y + ly, p.z - lx * s + lz * c)
+}
+
+pub fn Placer.box(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, sx: f32, sy: f32, sz: f32, col: Col, o: Opt) {
+    let w = p.pt(lx, ly, lz)
+    let oo = o
+    oo.yaw += p.yaw
+    m.box(w.x, w.y, w.z, sx, sy, sz, col, oo)
+}
+
+pub fn Placer.cyl(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, r: f32, h: f32, col: Col, o: Opt) {
+    let w = p.pt(lx, ly, lz)
+    let oo = o
+    oo.yaw += p.yaw
+    m.cyl(w.x, w.y, w.z, r, h, col, oo)
+}
+
+pub fn Placer.lathe(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, prof: [f32], col: Col, o: Opt) {
+    let w = p.pt(lx, ly, lz)
+    let oo = o
+    oo.yaw += p.yaw
+    m.lathe(w.x, w.y, w.z, prof, col, oo)
+}
+
+pub fn Placer.ellipsoid(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, rx: f32, ry: f32, rz: f32, col: Col, o: Opt) {
+    let w = p.pt(lx, ly, lz)
+    let oo = o
+    oo.yaw += p.yaw
+    m.ellipsoid(w.x, w.y, w.z, rx, ry, rz, col, oo)
+}
+
+pub fn Placer.disc(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, r: f32, col: Col, o: Opt) {
+    let w = p.pt(lx, ly, lz)
+    let oo = o
+    oo.yaw += p.yaw
+    m.disc(w.x, w.y, w.z, r, col, oo)
+}
+
+pub fn Placer.torus(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, big_r: f32, r: f32, col: Col, o: Opt) {
+    let w = p.pt(lx, ly, lz)
+    let oo = o
+    oo.yaw += p.yaw
+    m.torus(w.x, w.y, w.z, big_r, r, col, oo)
+}
+
+/// Rod between two local points; both ends go through the placer.
+pub fn Placer.rod(p: Placer, mut m: Mesh, a: V3, b: V3, r0: f32, r1: f32, col: Col, o: Opt) {
+    m.rod(p.pt(a.x, a.y, a.z), p.pt(b.x, b.y, b.z), r0, r1, col, o)
 }

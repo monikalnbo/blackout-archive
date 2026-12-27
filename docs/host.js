@@ -1,8 +1,27 @@
-// Thin browser shell for Blackout Archive, modeled after hell-house's host.js.
-// All simulation, 3D modeling, articulated animation, lighting selection,
-// emergency flash, HUD strings, and stereo PCM audio synthesis live in Blood
-// (src/*.blood -> blackout.wasm). This file only hands input to wasm and
-// sends the finished buffers to WebGPU / WebAudio / DOM.
+// Blackout Archive host: the thinnest possible shell around the Blood
+// wasm module. Modeling, furnishing, animation, matrices, light
+// selection, torch flicker and audio synthesis all live in src/*.blood;
+// this file only does WebGPU setup, one mesh upload, per-frame small
+// buffer reads, multi-pass rendering (shadow -> scene -> post),
+// keyboard/mouse + pointer lock, DOM HUD, and PCM playback.
+//
+// Blood API used here:
+//   ba_new() -> handle
+//   ba_mesh_len(h) -> floats; ba_mesh(h, ptr, len) copies all vertices
+//     once (11 floats/vertex [x,y,z,nx,ny,nz,r,g,b,em,mat], static and
+//     dynamic parts in one buffer)
+//   ba_step(h, dt, inpPtr, 9) -> draw count
+//     inp = [strafe, forward, look_dx, look_dy, run, torch_edge,
+//            use_edge, restart_edge, aspect]
+//   ba_read(h, which, ptr, cap) -> floats written
+//     0 globals(64) 1 mats(16/matrix) 2 draws(4: [first,count,mat,glow])
+//     3 lights(96)  4 events(4: [code,pan,vol,delay], drained on read)
+//   ba_pcm_len(kind) / ba_pcm(kind, ptr, cap): mono f32 PCM at 44100 Hz,
+//     synthesized in Blood; event codes are PCM kinds. Loops: 0 drone,
+//     1 air, 2 hum, 3 breath.
+// globals[44..47] are the loop gains [hum, breath, drone, air];
+// globals[35] is the HUD message code. Layout details: shaders/*.wgsl.
+// ?shot skips the overlay (headless screenshot / smoke check).
 
 const overlay = document.getElementById('overlay');
 const go = document.getElementById('go');
@@ -11,127 +30,220 @@ const filesEl = document.getElementById('files');
 const batteryFill = document.getElementById('batteryFill');
 const msgEl = document.getElementById('msg');
 const canvas = document.getElementById('game');
-const camParam = new URLSearchParams(location.search).get('cam');
-const camOv = camParam ? camParam.split(',').map(Number) : null;
+const shot = new URLSearchParams(location.search).has('shot');
 
 if (!navigator.gpu) {
   go.textContent = '此浏览器不支持 WebGPU，请用最新版 Chrome / Edge 打开';
   throw new Error('no webgpu');
 }
 
-const wasm = await WebAssembly.instantiateStreaming(fetch('blackout.wasm'), {})
-  .catch(async () => WebAssembly.instantiate(await (await fetch('blackout.wasm')).arrayBuffer(), {}));
+// ---- Blood module + one-time mesh -------------------------------------------
+const [wasm, shadowCode, sceneCode, postCode] = await Promise.all([
+  WebAssembly.instantiateStreaming(fetch('blackout.wasm'), {})
+    .catch(async () => WebAssembly.instantiate(
+      await (await fetch('blackout.wasm')).arrayBuffer(), {})),
+  fetch('shaders/shadow.wgsl').then((r) => r.text()),
+  fetch('shaders/scene.wgsl').then((r) => r.text()),
+  fetch('shaders/post.wgsl').then((r) => r.text()),
+]);
 const e = wasm.instance.exports;
-e.__wasm_call_ctors?.();
-const app = e.ba_new();
-const fbox = (n) => {
-  const p = e.blood_alloc(n * 4, 16) >>> 0;
-  let v = null;
-  return { p, n, get v() { if (!v || v.buffer !== e.memory.buffer) v = new Float32Array(e.memory.buffer, p, n); return v; } };
-};
-const bbox = (n) => {
-  const p = e.blood_alloc(n, 4) >>> 0;
-  return { p, n, get v() { return new Uint8Array(e.memory.buffer, p, n); } };
-};
+const world = e.ba_new();
+const alloc = (floats) => e.blood_alloc(floats * 4, 16) >>> 0;
+const view = (p, n) => new Float32Array(e.memory.buffer, p, n);
+// Growable wasm scratch (pointers stay valid if memory grows; views don't).
+const scratch = (floats) => ({ ptr: alloc(floats), cap: floats });
+const ensure = (s, floats) => { if (floats > s.cap) { s.ptr = alloc(floats); s.cap = floats; } };
+const inpS = scratch(9), globalsS = scratch(64), lightsS = scratch(96);
+const matsS = scratch(16 * 1024), drawsS = scratch(4 * 1024), eventsS = scratch(4 * 256);
 
-// Upload the single Blood-generated vertex buffer once at startup.
-const meshLen = e.ba_mesh_len(app);
-const meshTmp = fbox(meshLen);
-e.ba_mesh(app, meshTmp.p, meshLen);
-const meshData = meshTmp.v.slice();
-e.blood_free?.(meshTmp.p, meshLen * 4, 16);
+const meshFloats = e.ba_mesh_len(world);
+const meshS = scratch(meshFloats);
+e.ba_mesh(world, meshS.ptr, meshFloats);
+const meshData = view(meshS.ptr, meshFloats).slice(); // copy out of wasm
+const meshVerts = Math.floor(meshFloats / 11);
 
-const B = {
-  inp: fbox(8),
-  uni: fbox(128),
-  mats: fbox(16 * 128),
-  draws: fbox(8 * 128),
-  text: bbox(256),
-  audL: fbox(2048),
-  audR: fbox(2048),
-};
-
-// ---- WebGPU setup -----------------------------------------------------------
-const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+// ---- WebGPU setup -------------------------------------------------------------
+const adapter = await navigator.gpu.requestAdapter();
 const device = await adapter.requestDevice();
+device.addEventListener('uncapturederror', (ev) => {
+  document.body.dataset.gpuerr = ev.error.message;
+  console.error(ev.error.message);
+});
 const ctx = canvas.getContext('webgpu');
 const format = navigator.gpu.getPreferredCanvasFormat();
 ctx.configure({ device, format, alphaMode: 'opaque' });
 
-const shaderCode = await (await fetch('shaders/archive.wgsl')).text();
-const shader = device.createShaderModule({ code: shaderCode });
+const meshBuf = device.createBuffer({
+  size: meshData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+device.queue.writeBuffer(meshBuf, 0, meshData);
 
-const vbuf = device.createBuffer({ size: meshData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-device.queue.writeBuffer(vbuf, 0, meshData);
-const uniBuf = device.createBuffer({ size: 128 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-const matBuf = device.createBuffer({ size: 16 * 128 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-const drawBuf = device.createBuffer({ size: 8 * 128 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+// globals(64) + lights(96) in one uniform buffer, forwarded verbatim.
+const uniBuf = device.createBuffer({
+  size: 160 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const postUniBuf = device.createBuffer({
+  size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
-const pipeline = device.createRenderPipeline({
-  layout: 'auto',
-  vertex: {
-    module: shader, entryPoint: 'vs',
-    buffers: [{
-      arrayStride: 44,
-      attributes: [
-        { shaderLocation: 0, offset: 0, format: 'float32x3' },
-        { shaderLocation: 1, offset: 12, format: 'float32x3' },
-        { shaderLocation: 2, offset: 24, format: 'float32x3' },
-        { shaderLocation: 3, offset: 36, format: 'float32' },
-        { shaderLocation: 4, offset: 40, format: 'float32' },
-      ],
-    }],
-  },
-  fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] },
+// Per-draw model uniforms via dynamic offsets: 80-byte struct, 256 stride.
+const MODEL_STRIDE = 256;
+let modelCap = 1024, modelBuf = null, shadowModelBind = null, sceneModelBind = null;
+const modelStaging = () => new Float32Array(modelCap * (MODEL_STRIDE / 4));
+let modelData = modelStaging();
+
+const vertexLayout = [{ arrayStride: 44, attributes: [
+  { shaderLocation: 0, offset: 0, format: 'float32x3' },
+  { shaderLocation: 1, offset: 12, format: 'float32x3' },
+  { shaderLocation: 2, offset: 24, format: 'float32x3' },
+  { shaderLocation: 3, offset: 36, format: 'float32' },
+  { shaderLocation: 4, offset: 40, format: 'float32' }] }];
+
+// Dynamic offsets need an explicit layout; 'auto' layouts never have them.
+const uniLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    buffer: { type: 'uniform' } }] });
+const sceneUniLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    buffer: { type: 'uniform' } },
+  { binding: 1, visibility: GPUShaderStage.FRAGMENT,
+    texture: { sampleType: 'depth' } },
+  { binding: 2, visibility: GPUShaderStage.FRAGMENT,
+    sampler: { type: 'comparison' } }] });
+const modelLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    buffer: { type: 'uniform', hasDynamicOffset: true } }] });
+const shadowPipe = device.createRenderPipeline({
+  layout: device.createPipelineLayout({ bindGroupLayouts: [uniLayout, modelLayout] }),
+  vertex: { module: device.createShaderModule({ code: shadowCode }),
+            entryPoint: 'vs', buffers: vertexLayout },
+  primitive: { topology: 'triangle-list', cullMode: 'back' },
+  depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+});
+const sceneModule = device.createShaderModule({ code: sceneCode });
+const scenePipe = device.createRenderPipeline({
+  layout: device.createPipelineLayout({ bindGroupLayouts: [sceneUniLayout, modelLayout] }),
+  vertex: { module: sceneModule, entryPoint: 'vs', buffers: vertexLayout },
+  fragment: { module: sceneModule,
+              entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
   primitive: { topology: 'triangle-list', cullMode: 'back' },
   depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
 });
-const bind = device.createBindGroup({
-  layout: pipeline.getBindGroupLayout(0),
-  entries: [
-    { binding: 0, resource: { buffer: uniBuf } },
-    { binding: 1, resource: { buffer: matBuf } },
-    { binding: 2, resource: { buffer: drawBuf } },
-  ],
+const postModule = device.createShaderModule({ code: postCode });
+const postPipe = device.createRenderPipeline({
+  layout: 'auto',
+  vertex: { module: postModule, entryPoint: 'vs' },
+  fragment: { module: postModule,
+              entryPoint: 'fs', targets: [{ format }] },
+  primitive: { topology: 'triangle-list' },
 });
 
-let depthTex = null;
+// Torch shadow map: fixed 1024, independent of canvas size.
+const shadowTex = device.createTexture({
+  size: [1024, 1024], format: 'depth32float',
+  usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+const shadowBind = device.createBindGroup({
+  layout: uniLayout,
+  entries: [{ binding: 0, resource: { buffer: uniBuf } }] });
+const sceneBind = device.createBindGroup({
+  layout: sceneUniLayout,
+  entries: [
+    { binding: 0, resource: { buffer: uniBuf } },
+    { binding: 1, resource: shadowTex.createView() },
+    { binding: 2, resource: device.createSampler({ compare: 'less' }) }] });
+
+function ensureModelCapacity(draws) {
+  if (modelBuf && draws <= modelCap) return;
+  while (modelCap < draws) modelCap *= 2;
+  modelBuf?.destroy();
+  modelBuf = device.createBuffer({
+    size: modelCap * MODEL_STRIDE,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  modelData = modelStaging();
+  const entry = [{ binding: 0, resource: { buffer: modelBuf, size: MODEL_STRIDE } }];
+  shadowModelBind = device.createBindGroup(
+    { layout: modelLayout, entries: entry });
+  sceneModelBind = device.createBindGroup(
+    { layout: modelLayout, entries: entry });
+}
+ensureModelCapacity(1);
+
+// Offscreen HDR scene target + depth, rebuilt on resize.
+let sceneTex = null, sceneDepth = null, postBind = null;
+const postSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 function resize() {
   const dpr = Math.min(devicePixelRatio || 1, 1.75);
-  canvas.width = Math.max(2, Math.floor(innerWidth * dpr));
-  canvas.height = Math.max(2, Math.floor(innerHeight * dpr));
-  depthTex?.destroy();
-  depthTex = device.createTexture({
+  canvas.width = Math.max(1, Math.floor(innerWidth * dpr));
+  canvas.height = Math.max(1, Math.floor(innerHeight * dpr));
+  sceneTex?.destroy(); sceneDepth?.destroy();
+  sceneTex = device.createTexture({
+    size: [canvas.width, canvas.height], format: 'rgba16float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  sceneDepth = device.createTexture({
     size: [canvas.width, canvas.height], format: 'depth24plus',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT,
-  });
+    usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  postBind = device.createBindGroup({
+    layout: postPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: sceneTex.createView() },
+      { binding: 1, resource: postSampler },
+      { binding: 2, resource: { buffer: postUniBuf } }] });
 }
 addEventListener('resize', resize);
 resize();
 
-// ---- WebAudio output shell (samples synthesized 100% in Blood) --------------
-let AC = null, playing = false;
+// ---- audio: play Blood-synthesized PCM, nothing synthesized here ------------
+let AC = null, master = null;
+const pcmCache = new Map(); // kind -> AudioBuffer, filled lazily
+const loopGains = {};       // kind -> GainNode for the 4 loops
+// Loop kind -> globals gain index: hum[44] breath[45] drone[46] air[47].
+const LOOP_GAIN_AT = { 0: 46, 1: 47, 2: 44, 3: 45 };
+function pcmBuffer(kind) {
+  let buf = pcmCache.get(kind);
+  if (buf) return buf;
+  const len = e.ba_pcm_len(kind);
+  if (!len) return null;
+  const s = scratch(len);
+  const n = e.ba_pcm(kind, s.ptr, len);
+  buf = AC.createBuffer(1, n, 44100);
+  buf.copyToChannel(view(s.ptr, n).slice(), 0);
+  pcmCache.set(kind, buf);
+  return buf;
+}
 function initAudio() {
   if (AC) { AC.resume(); return; }
   AC = new (window.AudioContext || window.webkitAudioContext)();
-  const node = AC.createScriptProcessor(1024, 0, 2);
-  node.onaudioprocess = (ev) => {
-    const outL = ev.outputBuffer.getChannelData(0);
-    const outR = ev.outputBuffer.getChannelData(1);
-    const n = Math.min(outL.length, B.audL.n);
-    e.ba_audio(app, B.audL.p, n, B.audR.p, n, AC.sampleRate, playing ? 1 : 0);
-    outL.set(B.audL.v.subarray(0, n));
-    outR.set(B.audR.v.subarray(0, n));
-  };
-  node.connect(AC.destination);
+  const comp = AC.createDynamicsCompressor();
+  comp.threshold.value = -18; comp.ratio.value = 6;
+  master = AC.createGain(); master.gain.value = 0.9;
+  master.connect(comp).connect(AC.destination);
+  for (const kind of [0, 1, 2, 3]) {
+    const buf = pcmBuffer(kind);
+    if (!buf) continue;
+    const src = AC.createBufferSource(); src.buffer = buf; src.loop = true;
+    const g = AC.createGain(); g.gain.value = 0;
+    src.connect(g).connect(master); src.start();
+    loopGains[kind] = g;
+  }
+}
+function playEvent(code, pan, vol, delay) {
+  const buf = pcmBuffer(code | 0);
+  if (!buf) return;
+  const src = AC.createBufferSource(); src.buffer = buf;
+  const g = AC.createGain(); g.gain.value = vol;
+  src.connect(g);
+  if (pan && AC.createStereoPanner) {
+    const pn = AC.createStereoPanner();
+    pn.pan.value = Math.max(-1, Math.min(1, pan));
+    g.connect(pn).connect(master);
+  } else g.connect(master);
+  src.start(AC.currentTime + Math.max(0, delay));
 }
 
-// ---- input forwarding -------------------------------------------------------
+// ---- input --------------------------------------------------------------------
 const keys = {};
-let lookDX = 0, lookDY = 0, torchEdge = 0, restartEdge = 0;
+let lookDX = 0, lookDY = 0, torchEdge = 0, useEdge = 0, restartEdge = 0, playing = false;
 addEventListener('keydown', (ev) => {
   keys[ev.code] = true;
   if (ev.code === 'KeyF') torchEdge = 1;
+  if (ev.code === 'KeyE') useEdge = 1;
   if (ev.code === 'KeyR') restartEdge = 1;
 });
 addEventListener('keyup', (ev) => { keys[ev.code] = false; });
@@ -149,64 +261,129 @@ canvas.addEventListener('click', () => {
   if (playing && document.pointerLockElement !== canvas) canvas.requestPointerLock();
 });
 
-// ---- main loop --------------------------------------------------------------
-const dec = new TextDecoder();
-let last = performance.now(), lastFilesTxt = '', lastMsgTxt = '';
-function readText(which) {
-  const n = e.ba_text(app, which, B.text.p, B.text.n);
-  return dec.decode(B.text.v.subarray(0, n));
+// ---- HUD ----------------------------------------------------------------------
+const MSG = ['', '它找到你了 —— 按 R 重新开始',
+  '你带着五份档案走出了档案馆 —— 按 R 再来一局',
+  '档案齐了，回出口（绿光处）', '手电没电了……找绿色电池'];
+let hudFiles = '', hudBattery = -1, hudMsg = null;
+function updateHud(g) {
+  const files = `${g[32] | 0} / ${g[33] | 0}`;
+  if (files !== hudFiles) { hudFiles = files; filesEl.textContent = `档案 ${files}`; }
+  const battery = Math.round(Math.max(0, Math.min(100, g[34])));
+  if (battery !== hudBattery) {
+    hudBattery = battery;
+    batteryFill.style.width = battery + '%';
+    batteryFill.style.background = battery < 25 ? '#b03a2e' : '#c9a44c';
+  }
+  const msg = MSG[g[35] | 0] ?? '';
+  if (msg !== hudMsg) { hudMsg = msg; msgEl.textContent = msg; }
 }
 
+// ---- main loop ------------------------------------------------------------------
+const uniData = new Float32Array(160);
+let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
+  try { frameInner(now); } catch (err) { document.body.dataset.frameerr = String(err && err.stack || err); }
+}
+function frameInner(now) {
   const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
+  const aspect = canvas.width / canvas.height;
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
   const strafe = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
   const run = keys.ShiftLeft || keys.ShiftRight ? 1 : 0;
-  B.inp.v.set([strafe, fwd, lookDX, lookDY, run, torchEdge, 0, restartEdge]);
-  lookDX = lookDY = torchEdge = restartEdge = 0;
+  view(inpS.ptr, 9).set([strafe, fwd, lookDX, lookDY, run,
+                          torchEdge, useEdge, restartEdge, aspect]);
+  lookDX = lookDY = torchEdge = useEdge = restartEdge = 0;
 
-  e.ba_step(app, playing ? dt : 0, B.inp.p, 8);
-  const drawCount = e.ba_render(
-    app, canvas.width / canvas.height,
-    camOv ? 1 : 0, camOv?.[0] ?? 0, camOv?.[1] ?? 0, camOv?.[2] ?? 0, camOv?.[3] ?? 0,
-    playing ? 1 : 0
-  );
-  const uniN = e.ba_read(app, 0, B.uni.p, B.uni.n);
-  const matN = e.ba_read(app, 1, B.mats.p, B.mats.n);
-  const drawN = e.ba_read(app, 2, B.draws.p, B.draws.n);
-  device.queue.writeBuffer(uniBuf, 0, B.uni.v.subarray(0, uniN));
-  device.queue.writeBuffer(matBuf, 0, B.mats.v.subarray(0, matN));
-  device.queue.writeBuffer(drawBuf, 0, B.draws.v.subarray(0, drawN));
+  const draws = e.ba_step(world, playing ? dt : 0, inpS.ptr, 9);
+  ensure(matsS, draws * 16); ensure(drawsS, draws * 4);
+  e.ba_read(world, 0, globalsS.ptr, 64);
+  e.ba_read(world, 3, lightsS.ptr, 96);
+  const matFloats = e.ba_read(world, 1, matsS.ptr, matsS.cap);
+  e.ba_read(world, 2, drawsS.ptr, drawsS.cap);
+  const eventFloats = e.ba_read(world, 4, eventsS.ptr, eventsS.cap);
+  const g = view(globalsS.ptr, 64);
+  const mats = view(matsS.ptr, matFloats);
+  const drawList = view(drawsS.ptr, draws * 4);
+
+  // Forward globals + lights to the shader verbatim.
+  uniData.set(g, 0);
+  uniData.set(view(lightsS.ptr, 96), 64);
+  device.queue.writeBuffer(uniBuf, 0, uniData);
+  device.queue.writeBuffer(postUniBuf, 0,
+    new Float32Array([g[24], g[31], canvas.width, canvas.height]));
+
+  // Stage per-draw model matrices + glow at 256-byte strides.
+  ensureModelCapacity(draws);
+  for (let i = 0; i < draws; i++) {
+    const matIndex = drawList[i * 4 + 2] | 0;
+    modelData.set(mats.subarray(matIndex * 16, matIndex * 16 + 16), i * 64);
+    modelData[i * 64 + 16] = drawList[i * 4 + 3];
+  }
+  device.queue.writeBuffer(modelBuf, 0, modelData.subarray(0, draws * 64));
 
   const enc = device.createCommandEncoder();
-  const pass = enc.beginRenderPass({
-    colorAttachments: [{ view: ctx.getCurrentTexture().createView(),
+  const drawAll = (pass, modelBind) => {
+    pass.setVertexBuffer(0, meshBuf);
+    for (let i = 0; i < draws; i++) {
+      const first = drawList[i * 4] | 0, count = drawList[i * 4 + 1] | 0;
+      if (count <= 0 || first + count > meshVerts) continue;
+      pass.setBindGroup(1, modelBind, [i * MODEL_STRIDE]);
+      pass.draw(count, 1, first, 0);
+    }
+  };
+  // 1. Torch shadow depth.
+  const shadowPass = enc.beginRenderPass({
+    colorAttachments: [],
+    depthStencilAttachment: { view: shadowTex.createView(),
+      depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+  shadowPass.setPipeline(shadowPipe);
+  shadowPass.setBindGroup(0, shadowBind);
+  drawAll(shadowPass, shadowModelBind);
+  shadowPass.end();
+  // 2. HDR scene.
+  const scenePass = enc.beginRenderPass({
+    colorAttachments: [{ view: sceneTex.createView(),
       clearValue: { r: 0.004, g: 0.005, b: 0.008, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
-    depthStencilAttachment: { view: depthTex.createView(),
-      depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
-  });
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0, bind);
-  pass.setVertexBuffer(0, vbuf);
-  const draws = B.draws.v;
-  for (let i = 0; i < drawCount; i++) {
-    pass.draw(draws[i * 8 + 1], 1, draws[i * 8], i);
-  }
-  pass.end();
+    depthStencilAttachment: { view: sceneDepth.createView(),
+      depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+  scenePass.setPipeline(scenePipe);
+  scenePass.setBindGroup(0, sceneBind);
+  drawAll(scenePass, sceneModelBind);
+  scenePass.end();
+  // 3. Post to canvas.
+  const postPass = enc.beginRenderPass({
+    colorAttachments: [{ view: ctx.getCurrentTexture().createView(),
+      loadOp: 'clear', storeOp: 'store' }] });
+  postPass.setPipeline(postPipe);
+  postPass.setBindGroup(0, postBind);
+  postPass.draw(3);
+  postPass.end();
   device.queue.submit([enc.finish()]);
 
-  // HUD text from Blood; battery ratio from uni.fx.z
-  const ft = readText(0); if (ft !== lastFilesTxt) { filesEl.textContent = lastFilesTxt = ft; }
-  const mt = readText(1); if (mt !== lastMsgTxt) { msgEl.textContent = lastMsgTxt = mt; }
-  const batt = B.uni.v[30] * 100;
-  batteryFill.style.width = batt.toFixed(0) + '%';
-  batteryFill.style.background = batt < 25 ? '#b03a2e' : '#c9a44c';
+  updateHud(g);
+
+  // Audio: loop gains follow Blood; events play their PCM kind.
+  if (AC) {
+    for (const kind in loopGains)
+      loopGains[kind].gain.setTargetAtTime(g[LOOP_GAIN_AT[kind]], AC.currentTime, 0.1);
+    // Copy out: lazy PCM loads allocate in wasm and may detach views.
+    const ev = view(eventsS.ptr, eventFloats).slice();
+    for (let i = 0; i + 3 < eventFloats; i += 4)
+      playEvent(ev[i], ev[i + 1], ev[i + 2], ev[i + 3]);
+  }
+}
+for (const [nm, mod] of [['scene', sceneModule], ['post', postModule]]) {
+  mod.getCompilationInfo().then((info) => {
+    const errs = info.messages.filter((m) => m.type === 'error');
+    if (errs.length) document.body.dataset.shadererr = nm + ': ' + errs.map((m) => m.message + ' @' + m.lineNum).join(' | ');
+  });
 }
 requestAnimationFrame(frame);
 
-if (new URLSearchParams(location.search).has('shot')) {
+if (shot) { // skip the overlay (headless screenshot / smoke check)
   overlay.classList.add('hidden');
   hud.classList.remove('hidden');
   playing = true;

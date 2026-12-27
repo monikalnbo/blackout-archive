@@ -1,8 +1,12 @@
 namespace ba
 
-/// The archive stacks. # wall, . floor, P player, M the thing,
-/// F a file to recover (5), B a battery (3), E the exit door.
-/// One cell is 2 metres. The maze is fully connected.
+// The archive stacks. # wall, . floor, P player, M the thing,
+// F a file to recover (5), B a battery (3), E the exit door.
+// One cell is 2 metres. The maze is fully connected.
+// Gameplay only: the scene mesh is built once in new() and borrowed by
+// frame.blood; sound is emitted as events [code, pan, vol, delay] for
+// the host to play from audio.blood PCM.
+
 pub const MAP_W: i64 = 23
 pub const MAP_H: i64 = 17
 pub const CELL: f32 = 2.0
@@ -13,21 +17,23 @@ priv const MAP_TEXT: str = "#######################\n#P....#.......#......F#\n#.
 pub struct Pickup {
     x: f32 = 0.0
     z: f32 = 0.0
-    yaw: f32 = 0.0
     kind: u32 = 0
     active: bool = true
+    /// Fixed facing: toward the first open neighbour cell (S, E, N, W).
+    yaw: f32 = 0.0
 }
 
 pub struct World {
     cells: Vec<u8> = []
     pickups: Vec<Pickup> = []
+    scene: Scene = Scene {}
+    events: Vec<f32> = []
     px: f32 = 3.0
     pz: f32 = 3.0
     yaw: f32 = 1.5707963
     pitch: f32 = 0.0
     bob: f32 = 0.0
     moving: f32 = 0.0
-    last_step_phase: i64 = 0
     battery: f32 = 100.0
     torch: bool = true
     files: u32 = 0
@@ -36,14 +42,14 @@ pub struct World {
     time: f32 = 0.0
     flicker: f32 = 1.0
     flicker_sm: f32 = 1.0
-    flash: f32 = 0.0
     rng: u64 = 88172645463325252
     mx: f32 = 27.0
     mz: f32 = 31.0
     mvx: f32 = 0.0
     mvz: f32 = 1.0
+    mphase: f32 = 0.0
     alert: bool = false
-    last_alert: bool = false
+    prev_alert: bool = false
     path: Vec<i64> = []
     path_i: u64 = 0
     repath: f32 = 0.0
@@ -51,28 +57,54 @@ pub struct World {
     exit_x: f32 = 43.0
     exit_z: f32 = 31.0
     exit_yaw: f32 = 0.0
+    door_open: f32 = 0.0
+    aspect: f32 = 1.6
+    heart_t: f32 = 0.0
+    drip_t: f32 = 6.0
+    clang_t: f32 = 16.0
+    lowbatt_t: f32 = 0.0
+    step_phase: i64 = 0
     start_px: f32 = 3.0
     start_pz: f32 = 3.0
     start_mx: f32 = 27.0
     start_mz: f32 = 31.0
-    // Built once in Blood (hell-house architecture)
-    mesh: Mesh
-    parts: Parts
-    lamps: Vec<Lamp> = []
-    props: u32 = 0
-    audio: AudioState
 }
 
 pub fn cell_center(c: i64) -> f32 { c.to_f32() * CELL + CELL * 0.5 }
 
-priv fn World.parse_map(mut w: World) {
-    w.cells.clear()
-    w.pickups.clear()
-    w.total_files = 0
+pub fn sq_dist(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = ax - bx
+    let dz = az - bz
+    dx * dx + dz * dz
+}
+
+priv fn World.solid(w: World, cx: i64, cz: i64) -> bool {
+    if cx < 0 || cz < 0 || cx >= MAP_W || cz >= MAP_H { return true }
+    w.cells[(cz * MAP_W + cx).to_u64()] == 1
+}
+
+// Facing for a prop standing in cell (cx, cz): toward the first open
+// neighbour, south first, then east, north, west. Local front is +z,
+// so yaw = atan2(dx, dz).
+priv fn World.open_yaw(w: World, cx: i64, cz: i64) -> f32 {
+    let d: i64 = 0
+    while d < 4 {
+        let dx: i64 = 0
+        let dz: i64 = 0
+        if d == 0 { dz = 1 } else if d == 1 { dx = 1 } else if d == 2 { dz = -1 } else { dx = -1 }
+        if !w.solid(cx + dx, cz + dz) {
+            return std.f32.atan2(dx.to_f32(), dz.to_f32())
+        }
+        d += 1
+    }
+    0.0
+}
+
+pub fn World.new(seed: u64) -> World {
+    let w = World {}
+    if seed != 0 { w.rng = seed }
     let cx: i64 = 0
     let cz: i64 = 0
-    let exit_cx: i64 = 21
-    let exit_cz: i64 = 15
     let i: u64 = 0
     while i < MAP_TEXT.len() {
         let b = MAP_TEXT.byte(i)
@@ -97,54 +129,48 @@ priv fn World.parse_map(mut w: World) {
                     w.start_mx = x
                     w.start_mz = z
                 } else if b == 70 {
-                    w.pickups.push(Pickup { x, z, yaw: 0.0, kind: 0, active: true })
+                    w.pickups.push(Pickup { x, z, kind: 0, active: true, yaw: 0.0 })
                     w.total_files += 1
                 } else if b == 66 {
-                    w.pickups.push(Pickup { x, z, yaw: 0.0, kind: 1, active: true })
+                    w.pickups.push(Pickup { x, z, kind: 1, active: true, yaw: 0.0 })
                 } else if b == 69 {
                     w.exit_x = x
                     w.exit_z = z
-                    exit_cx = cx
-                    exit_cz = cz
                 }
             }
             cx += 1
         }
         i += 1
     }
-    // Anchor file cabinets and exit door to face cleanly into their adjacent corridor.
-    for pi in 0u64..w.pickups.len() {
-        let p = w.pickups[pi]
-        let pcx = (p.x / CELL).to_i64()
-        let pcz = (p.z / CELL).to_i64()
-        p.yaw = pick_facing_yaw(w.cells, MAP_W, MAP_H, pcx, pcz)
-        w.pickups[pi] = p
+    // Fixed prop facing from the parsed maze, then build the scene once.
+    let j: u64 = 0
+    while j < w.pickups.len() {
+        let p = w.pickups[j]
+        p.yaw = w.open_yaw((p.x / CELL).to_i64(), (p.z / CELL).to_i64())
+        w.pickups[j] = p
+        j += 1
     }
-    w.exit_yaw = pick_facing_yaw(w.cells, MAP_W, MAP_H, exit_cx, exit_cz)
-}
-
-pub fn World.new(seed: u64) -> World {
-    let w = World { mesh: Mesh.new(), parts: Parts {}, audio: AudioState.new() }
-    if seed != 0 { w.rng = seed }
-    w.parse_map()
-    let assets = build_archive(w.cells, MAP_W, MAP_H)
-    w.mesh = assets.mesh
-    w.parts = assets.parts
-    w.lamps = assets.lamps
-    w.props = assets.props
+    w.exit_yaw = w.open_yaw((w.exit_x / CELL).to_i64(), (w.exit_z / CELL).to_i64())
+    w.scene = build_scene(w.cells)
     w
 }
 
+// Reset run state only; the scene (mesh, lamps, solids) is kept.
 pub fn World.reset(mut w: World, seed: u64) {
-    // Reuse the already-built mesh/parts/lamps — only reset simulation state!
-    w.parse_map()
+    let i: u64 = 0
+    while i < w.pickups.len() {
+        let p = w.pickups[i]
+        p.active = true
+        w.pickups[i] = p
+        i += 1
+    }
+    w.events.clear()
     w.px = w.start_px
     w.pz = w.start_pz
     w.yaw = 1.5707963
     w.pitch = 0.0
     w.bob = 0.0
     w.moving = 0.0
-    w.last_step_phase = 0
     w.battery = 100.0
     w.torch = true
     w.files = 0
@@ -152,18 +178,23 @@ pub fn World.reset(mut w: World, seed: u64) {
     w.time = 0.0
     w.flicker = 1.0
     w.flicker_sm = 1.0
-    w.flash = 0.0
     w.mx = w.start_mx
     w.mz = w.start_mz
     w.mvx = 0.0
     w.mvz = 1.0
+    w.mphase = 0.0
     w.alert = false
-    w.last_alert = false
+    w.prev_alert = false
     w.path = []
     w.path_i = 0
     w.repath = 0.0
     w.patrol_i = 0
-    w.audio.reset()
+    w.door_open = 0.0
+    w.heart_t = 0.0
+    w.drip_t = 6.0
+    w.clang_t = 16.0
+    w.lowbatt_t = 0.0
+    w.step_phase = 0
     if seed != 0 { w.rng = seed }
 }
 
@@ -176,12 +207,25 @@ priv fn World.rand(mut w: World) -> f32 {
     (s % 100000).to_f32() / 100000.0
 }
 
-priv fn World.solid(w: World, cx: i64, cz: i64) -> bool {
-    if cx < 0 || cz < 0 || cx >= MAP_W || cz >= MAP_H { return true }
-    w.cells[(cz * MAP_W + cx).to_u64()] == 1
+// Queue one sound event [code, pan, vol, delay] for the host.
+priv fn World.emit(mut w: World, code: u32, pan: f32, vol: f32, delay: f32) {
+    w.events.push(code.to_f32())
+    w.events.push(clampf(pan, -1.0, 1.0))
+    w.events.push(vol)
+    w.events.push(delay)
 }
 
-/// Circle (x,z,r) against wall cells. Axis-separated movement slides cleanly.
+// Stereo pan for a world point relative to the player's facing.
+priv fn World.pan_to(w: World, x: f32, z: f32) -> f32 {
+    let dx = x - w.px
+    let dz = z - w.pz
+    let d = sqrtf(dx * dx + dz * dz)
+    if d < 0.01 { return 0.0 }
+    clampf((dx * cosf(w.yaw) - dz * sinf(w.yaw)) / d, -1.0, 1.0) * 0.8
+}
+
+// Circle (x,z,r) against wall cells and furniture solids. Axis-separated
+// movement calls this per axis so the player slides along shelves.
 priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
     let x0 = ((x - r) / CELL).to_i64()
     let x1 = ((x + r) / CELL).to_i64()
@@ -194,16 +238,25 @@ priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
             if w.solid(cx, cz) {
                 let nx = clampf(x, cx.to_f32() * CELL, cx.to_f32() * CELL + CELL)
                 let nz = clampf(z, cz.to_f32() * CELL, cz.to_f32() * CELL + CELL)
-                if dist2(x, z, nx, nz) < r * r { return true }
+                if sq_dist(x, z, nx, nz) < r * r { return true }
             }
             cx += 1
         }
         cz += 1
     }
+    let i: u64 = 0
+    while i < w.scene.solids.len() {
+        let s = w.scene.solids[i]
+        let nx = clampf(x, s.x0, s.x1)
+        let nz = clampf(z, s.z0, s.z1)
+        if sq_dist(x, z, nx, nz) < r * r { return true }
+        i += 1
+    }
     false
 }
 
-/// Breadth-first path over floor cells from (sx,sz) to (tx,tz).
+// Breadth-first path over floor cells from (sx,sz) to (tx,tz).
+// Fills w.path with cell indices, start excluded, target included.
 priv fn World.find_path(mut w: World, sx: i64, sz: i64, tx: i64, tz: i64) {
     w.path = []
     w.path_i = 0
@@ -255,26 +308,34 @@ priv fn World.find_path(mut w: World, sx: i64, sz: i64, tx: i64, tz: i64) {
     }
 }
 
-/// One simulation step. inp: [strafe, forward, look_dx, look_dy, run,
-/// torch_edge, use_edge, restart_edge]. Returns state 0/1/2.
+// One simulation step. inp: [strafe, forward, look_dx, look_dy, run,
+// torch_edge, use_edge, restart_edge, aspect]. Returns state 0/1/2.
 pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     let dt = clampf(dt_in, 0.0, 0.05)
+    if inp.len() >= 9 && inp[8] > 0.1 { w.aspect = inp[8] }
     if inp[7] > 0.5 {
         w.reset(w.rng ^ 0x9E3779B97F4A7C15)
+        w.emit(SND_PAPER, 0.0, 0.08, 0.0)
         return w.state
     }
-    if w.state != 0 { return w.state }
+    if w.state != 0 {
+        // The exit doors keep swinging open after a win.
+        if w.state == 2 {
+            w.door_open = minf(1.0, w.door_open + dt * 1.2)
+        }
+        return w.state
+    }
     w.time += dt
 
     w.yaw = w.yaw + inp[2] * 0.0022
     w.pitch = clampf(w.pitch - inp[3] * 0.0022, -1.2, 1.2)
     if inp[5] > 0.5 && w.battery > 0.0 {
         w.torch = !w.torch
-        if dt > 0.0 { w.audio.on_torch(w.torch) }
+        w.emit(if w.torch { SND_CLICK_ON } else { SND_CLICK_OFF }, 0.0, 0.14, 0.0)
     }
 
     let run = inp[4] > 0.5
-    let speed: f32 = if run { 5.4 } else { 3.2 }
+    let speed = if run { 5.4 } else { 3.2 }
     let fx = sinf(w.yaw)
     let fz = cosf(w.yaw)
     let rx = cosf(w.yaw)
@@ -297,10 +358,11 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     }
     if w.moving > 0.5 {
         w.bob = w.bob + dt * (if run { 11.0 } else { 8.0 })
-        let step_phase = floorf(w.bob / PI).to_i64()
-        if step_phase != w.last_step_phase {
-            w.last_step_phase = step_phase
-            if dt > 0.0 { w.audio.on_step(run) }
+        let phase = std.f32.floor(w.bob / PI).to_i64()
+        if phase != w.step_phase {
+            w.step_phase = phase
+            let side = if phase % 2 == 0 { 0.18 } else { -0.18 }
+            w.emit(SND_STEP, side, if run { 0.16 } else { 0.09 }, 0.0)
         }
     }
 
@@ -308,36 +370,46 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         w.battery = maxf(0.0, w.battery - dt * 0.45)
         if w.battery <= 0.0 {
             w.torch = false
-            w.audio.on_torch(false)
+            w.emit(SND_CLICK_OFF, 0.0, 0.14, 0.0)
         }
     }
+    w.lowbatt_t = w.lowbatt_t - dt
+    if w.battery < 20.0 && w.battery > 0.0 && w.torch && w.lowbatt_t <= 0.0 {
+        w.lowbatt_t = 4.2
+        w.emit(SND_LOW_BATT, 0.0, 0.035, 0.0)
+    }
 
-    // Pickups
+    // Pickups: walk over a file or a battery to take it.
     let i: u64 = 0
     while i < w.pickups.len() {
         let p = w.pickups[i]
-        if p.active && dist2(w.px, w.pz, p.x, p.z) < 1.44 {
+        if p.active && sq_dist(w.px, w.pz, p.x, p.z) < 1.44 {
             p.active = false
             w.pickups[i] = p
+            let pan = w.pan_to(p.x, p.z)
             if p.kind == 0 {
                 w.files += 1
-                w.audio.on_file()
+                w.emit(SND_PAPER, pan, 0.10, 0.0)
+                w.emit(SND_PICKUP, pan, 0.05, 0.05)
             } else {
                 w.battery = minf(100.0, w.battery + 55.0)
-                w.audio.on_battery()
+                w.emit(SND_BATTERY, pan, 0.12, 0.0)
             }
         }
         i += 1
     }
 
-    // Monster AI: hears running and sees torchlight; otherwise patrols file shelves.
-    let mdist = sqrtf(dist2(w.px, w.pz, w.mx, w.mz))
-    let hear: f32 = if run && w.moving > 0.5 { 15.0 } else { 8.0 }
-    let see: f32 = if w.torch { 11.0 } else { 5.0 }
+    // The thing in the stacks. It hears running and sees torchlight;
+    // otherwise it patrols the file shelves.
+    let mdist = sqrtf(sq_dist(w.px, w.pz, w.mx, w.mz))
+    let hear = if run && w.moving > 0.5 { 15.0 } else { 8.0 }
+    let see = if w.torch { 11.0 } else { 5.0 }
     w.alert = mdist < hear || mdist < see
-    if w.alert && !w.last_alert { w.audio.on_alert() }
-    w.last_alert = w.alert
-
+    if w.alert && !w.prev_alert {
+        w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.16, 0.0)
+    }
+    w.prev_alert = w.alert
+    w.mphase = w.mphase + dt * (if w.alert { 4.6 } else { 3.0 })
     w.repath = w.repath - dt
     if w.repath <= 0.0 {
         w.repath = 0.45
@@ -354,12 +426,12 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
             }
             if targets.len() > 0 {
                 let t = targets[w.patrol_i % targets.len()]
-                if dist2(w.mx, w.mz, t.x, t.z) < 4.0 { w.patrol_i += 1 }
+                if sq_dist(w.mx, w.mz, t.x, t.z) < 4.0 { w.patrol_i += 1 }
                 w.find_path(mcx, mcz, (t.x / CELL).to_i64(), (t.z / CELL).to_i64())
             }
         }
     }
-    let mspeed: f32 = if w.alert { 3.55 } else { 1.7 }
+    let mspeed = if w.alert { 3.55 } else { 1.7 }
     if w.path_i < w.path.len() {
         let cell = w.path[w.path_i]
         let tx = cell_center(cell % MAP_W)
@@ -377,7 +449,8 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         }
     }
 
-    // Torch flicker (smoothed & floored in Blood so it stutters, not blacks out)
+    // Torch flicker: the closer it is, the worse the light behaves.
+    // Smoothed and floored so it stutters instead of blacking out.
     let dread = clampf(1.0 - mdist / 14.0, 0.0, 1.0)
     let r = w.rand()
     if r < dread * dread * 0.55 {
@@ -386,18 +459,40 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         w.flicker = 1.0 - dread * 0.25 * w.rand()
     }
     let flicker_tgt = maxf(w.flicker, 0.30)
-    w.flicker_sm += (flicker_tgt - w.flicker_sm) * minf(1.0, dt * 26.0)
-    w.flash = flash_at(w.time)
+    w.flicker_sm = w.flicker_sm + (flicker_tgt - w.flicker_sm) * minf(1.0, dt * 26.0)
 
-    // Win / lose
-    if mdist < 0.95 {
-        w.state = 1
-        w.audio.on_caught()
-    } else if w.files >= w.total_files && dist2(w.px, w.pz, w.exit_x, w.exit_z) < 2.56 {
-        w.state = 2
-        w.audio.on_win()
+    // Heartbeat quickens with dread; drips and clangs keep the stacks
+    // sounding occupied even when the thing is far away.
+    w.heart_t = w.heart_t - dt
+    if w.heart_t <= 0.0 {
+        w.heart_t = 1.15 - dread * 0.72
+        if mdist < 14.0 {
+            w.emit(SND_HEART, w.pan_to(w.mx, w.mz) * 0.6, 0.06 + dread * 0.30, 0.0)
+        }
+    }
+    w.drip_t = w.drip_t - dt
+    if w.drip_t <= 0.0 {
+        w.drip_t = 5.0 + w.rand() * 9.0
+        w.emit(SND_DRIP, w.rand() * 1.4 - 0.7, 0.045, 0.0)
+    }
+    w.clang_t = w.clang_t - dt
+    if w.clang_t <= 0.0 {
+        w.clang_t = 17.0 + w.rand() * 24.0
+        w.emit(SND_CLANG, w.rand() * 1.6 - 0.8, 0.07, 0.0)
     }
 
-    w.audio.tick_ambient(dt, w.state, mdist, w.battery, w.torch, dt > 0.0)
+    // Exit doors swing open once every file is in hand and the player
+    // is close, and close again if they wander off.
+    let door_target = if (w.files >= w.total_files
+        && sq_dist(w.px, w.pz, w.exit_x, w.exit_z) < 12.25) || w.state == 2 { 1.0 } else { 0.0 }
+    w.door_open = w.door_open + clampf(door_target - w.door_open, -dt * 1.2, dt * 1.2)
+
+    if mdist < 0.95 {
+        w.state = 1
+        w.emit(SND_CAUGHT, 0.0, 0.55, 0.0)
+    } else if w.files >= w.total_files && sq_dist(w.px, w.pz, w.exit_x, w.exit_z) < 2.56 {
+        w.state = 2
+        w.emit(SND_WIN, 0.0, 0.06, 0.0)
+    }
     w.state
 }

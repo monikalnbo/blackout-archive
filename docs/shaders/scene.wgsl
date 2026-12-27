@@ -1,0 +1,168 @@
+// Scene pass: HDR (rgba16float) lighting. Hemisphere ambient, wrap
+// diffuse, torch cone + hotspot + spill (direct beam shadowed via the
+// shadow pass), 12 point lights selected by Blood, procedural materials,
+// fog, alert red creep and end-state tint. Exposure / gamma / vignette /
+// grain / bloom live in post.wgsl. Uniform layout must match
+// shadow.wgsl and host.js: globals(64 floats) + lights(96 floats).
+struct Uni {
+  view_proj: mat4x4<f32>,   // globals[0..15]
+  cam: vec4<f32>,           // [16..19] eye xyz, torch on
+  torch_dir: vec4<f32>,     // [20..23] forward xyz, flicker
+  misc: vec4<f32>,          // [24..27] time, alert, state, aspect
+  fx: vec4<f32>,            // [28..31] flash, monster dist, battery01, exposure
+  hud: vec4<f32>,           // [32..35] files, total, battery, msg code
+  player: vec4<f32>,        // [36..39] px, py, pz, yaw
+  player2: vec4<f32>,       // [40..43] pitch, mx, mz, dread
+  gains: vec4<f32>,         // [44..47] hum, breath, drone, air
+  shadow_vp: mat4x4<f32>,   // [48..63]
+  light_pos: array<vec4<f32>, 12>, // lights[0..47]  xyz, radius
+  light_col: array<vec4<f32>, 12>, // lights[48..95] rgb, intensity
+};
+@group(0) @binding(0) var<uniform> u: Uni;
+@group(0) @binding(1) var shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_samp: sampler_comparison;
+
+// Per-draw model matrix, bound with a dynamic offset (256-byte stride).
+struct Model {
+  model: mat4x4<f32>,
+  glow: f32,
+  pad: array<f32, 3>,
+};
+@group(1) @binding(0) var<uniform> m: Model;
+
+struct VSOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) world: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) color: vec3<f32>,
+  @location(3) emissive: f32,
+  @location(4) ndc: vec2<f32>,
+  @location(5) mat: f32,
+  @location(6) shadow_pos: vec4<f32>,
+  @location(7) glow: f32,
+};
+
+@vertex
+fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
+      @location(2) color: vec3<f32>, @location(3) emissive: f32,
+      @location(4) mat: f32) -> VSOut {
+  var out: VSOut;
+  let world = (m.model * vec4<f32>(pos, 1.0)).xyz;
+  out.world = world;
+  out.normal = (m.model * vec4<f32>(normal, 0.0)).xyz;
+  out.color = color;
+  out.emissive = emissive;
+  out.mat = mat;
+  out.glow = m.glow;
+  out.clip = u.view_proj * vec4<f32>(world, 1.0);
+  out.ndc = out.clip.xy / out.clip.w;
+  out.shadow_pos = u.shadow_vp * vec4<f32>(world, 1.0);
+  return out;
+}
+
+fn hash(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+// Wrap diffuse: light bends around edges so furniture sides, chair legs and
+// shelf uprights are shaded, not clipped to black.
+fn wrap_diff(n: vec3<f32>, l: vec3<f32>) -> f32 {
+  let w = clamp((dot(n, l) + 0.55) / 1.55, 0.0, 1.0);
+  return w * w * (3.0 - 2.0 * w);
+}
+
+// PCF 3x3 torch shadow. Outside the shadow frustum the beam stays lit;
+// the factor fades to lit at the frustum edge to avoid a hard border.
+fn torch_shadow(sp: vec4<f32>) -> f32 {
+  if (sp.w <= 0.0) { return 1.0; }
+  let ndc = sp.xyz / sp.w;
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  if (ndc.z < 0.0 || ndc.z > 1.0) { return 1.0; }
+  let edge = smoothstep(0.0, 0.08, uv.x) * smoothstep(1.0, 0.92, uv.x)
+           * smoothstep(0.0, 0.08, uv.y) * smoothstep(1.0, 0.92, uv.y);
+  if (edge <= 0.0) { return 1.0; }
+  let texel = 1.0 / 1024.0;
+  let depth = ndc.z - 0.005; // bias against acne
+  var sum = 0.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      sum += textureSampleCompareLevel(shadow_tex, shadow_samp,
+               uv + vec2<f32>(f32(dx), f32(dy)) * texel, depth);
+    }
+  }
+  return mix(1.0, sum / 9.0, edge);
+}
+
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4<f32> {
+  let to_frag = in.world - u.cam.xyz;
+  let dist = length(to_frag);
+  let dir = to_frag / max(dist, 0.001);
+  let n = normalize(in.normal);
+
+  // Procedural materials (ids from Blood): grain / tile / paper / cloth.
+  var base = in.color;
+  let grain = hash(floor(in.world.xz * 24.0) + floor(in.world.yy * 24.0));
+  if (in.mat > 0.5 && in.mat < 1.5) {          // wood grain
+    base *= 0.84 + 0.28 * fract(sin((in.world.x + in.world.z) * 22.0 + in.world.y * 3.0) * 0.5 + 0.5);
+    base *= 0.93 + grain * 0.14;
+  } else if (in.mat > 1.5 && in.mat < 2.5) {   // brushed metal
+    base *= 0.92 + grain * 0.16;
+  } else if (in.mat > 2.5 && in.mat < 3.5) {   // paper fibre
+    base *= 0.92 + grain * 0.14;
+  } else if (in.mat > 3.5 && in.mat < 4.5) {   // floor tile wear
+    base *= 0.82 + hash(floor(in.world.xz * 6.0)) * 0.34;
+  } else if (in.mat > 4.5 && in.mat < 5.5) {   // book cloth weave
+    base *= 0.90 + 0.10 * sin(in.world.y * 160.0) * sin((in.world.x + in.world.z) * 160.0);
+  } else if (in.mat > 5.5) {                   // plaster / stone
+    base *= 0.86 + hash(floor(in.world.xz * 9.0) + floor(in.world.yy * 9.0)) * 0.28;
+  }
+
+  // Hemisphere ambient: cool from above, warm bounce from the floor.
+  let hemi = mix(vec3<f32>(0.020, 0.017, 0.014), vec3<f32>(0.048, 0.054, 0.072),
+                 n.y * 0.5 + 0.5);
+  var light = hemi;
+
+  // Emergency flash: a dying fluorescent circuit somewhere overhead.
+  light += vec3<f32>(0.55, 0.68, 0.85) * u.fx.x * (0.35 + 0.65 * max(n.y, 0.0));
+
+  // Torch: wide cone + hotspot (shadowed) + omni spill around the player.
+  if (u.cam.w > 0.5) {
+    let cosang = dot(dir, normalize(u.torch_dir.xyz));
+    let cone = smoothstep(0.52, 0.92, cosang);
+    let hotspot = smoothstep(0.90, 0.995, cosang);
+    let atten = 1.0 / (1.0 + 0.16 * dist + 0.012 * dist * dist);
+    let beam = (cone * 0.85 + hotspot * 0.75) * atten * wrap_diff(n, -dir)
+             * (0.35 + 0.65 * torch_shadow(in.shadow_pos));
+    let spill = 0.24 / (1.0 + 0.30 * dist + 0.09 * dist * dist)
+              * (0.45 + 0.55 * wrap_diff(n, -dir));
+    light += vec3<f32>(1.0, 0.85, 0.60) * (beam * 5.2 + spill) * u.torch_dir.w;
+  }
+
+  // Point lights: ceiling/desk lamps, glowing pickups, exit, monster eyes.
+  for (var i = 0; i < 12; i++) {
+    let lp = u.light_pos[i];
+    let lc = u.light_col[i];
+    if (lc.w <= 0.001) { continue; }
+    let lv = lp.xyz - in.world;
+    let ld = length(lv);
+    let fall = clamp(1.0 - ld / lp.w, 0.0, 1.0);
+    let att = fall * fall / (1.0 + 0.22 * ld);
+    light += lc.rgb * lc.w * att * wrap_diff(n, lv / max(ld, 0.001));
+  }
+
+  var col = base * light + base * in.emissive * 1.35 * in.glow;
+
+  // Fog fades to dark blue-grey, never to a black hole.
+  let fog = exp(-dist * 0.038);
+  col = mix(vec3<f32>(0.010, 0.012, 0.018), col, fog);
+
+  // Red creep at the edges when it has your scent.
+  if (u.misc.y > 0.5) {
+    col += vec3<f32>(0.10, 0.0, 0.0) * dot(in.ndc, in.ndc) * (0.6 + 0.4 * sin(u.misc.x * 6.0));
+  }
+  if (u.misc.z > 0.5 && u.misc.z < 1.5) { col = mix(col, vec3<f32>(0.25, 0.01, 0.01), 0.55); }
+  if (u.misc.z > 1.5) { col = mix(col, vec3<f32>(0.30, 0.24, 0.12), 0.35); }
+
+  return vec4<f32>(col, 1.0);
+}
