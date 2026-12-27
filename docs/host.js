@@ -114,7 +114,7 @@ const shadowPipe = device.createRenderPipeline({
   layout: device.createPipelineLayout({ bindGroupLayouts: [uniLayout, modelLayout] }),
   vertex: { module: device.createShaderModule({ code: shadowCode }),
             entryPoint: 'vs', buffers: vertexLayout },
-  primitive: { topology: 'triangle-list', cullMode: 'back' },
+  primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'cw' },
   depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
 });
 const sceneModule = device.createShaderModule({ code: sceneCode });
@@ -123,7 +123,7 @@ const scenePipe = device.createRenderPipeline({
   vertex: { module: sceneModule, entryPoint: 'vs', buffers: vertexLayout },
   fragment: { module: sceneModule,
               entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
-  primitive: { topology: 'triangle-list', cullMode: 'back' },
+  primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'cw' },
   depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
 });
 const postModule = device.createShaderModule({ code: postCode });
