@@ -30,6 +30,8 @@ pub struct World {
     events: Vec<f32> = []
     px: f32 = 3.0
     pz: f32 = 3.0
+    py_jump: f32 = 0.0
+    pvy: f32 = 0.0
     yaw: f32 = 1.5707963
     pitch: f32 = 0.0
     bob: f32 = 0.0
@@ -48,6 +50,8 @@ pub struct World {
     mvx: f32 = 0.0
     mvz: f32 = 1.0
     mphase: f32 = 0.0
+    smash_cd: f32 = 0.0
+    smash_idx: u64 = 999
     alert: bool = false
     prev_alert: bool = false
     path: Vec<i64> = []
@@ -167,6 +171,8 @@ pub fn World.reset(mut w: World, seed: u64) {
     w.events.clear()
     w.px = w.start_px
     w.pz = w.start_pz
+    w.py_jump = 0.0
+    w.pvy = 0.0
     w.yaw = 1.5707963
     w.pitch = 0.0
     w.bob = 0.0
@@ -183,7 +189,14 @@ pub fn World.reset(mut w: World, seed: u64) {
     w.mvx = 0.0
     w.mvz = 1.0
     w.mphase = 0.0
+    w.smash_cd = 0.0
+    w.smash_idx = 999
     w.alert = false
+    let ci: u64 = 0
+    while ci < w.scene.chairs.len() {
+        w.scene.chairs[ci].intact = true
+        ci += 1
+    }
     w.prev_alert = false
     w.path = []
     w.path_i = 0
@@ -224,9 +237,9 @@ priv fn World.pan_to(w: World, x: f32, z: f32) -> f32 {
     clampf((dx * cosf(w.yaw) - dz * sinf(w.yaw)) / d, -1.0, 1.0) * 0.8
 }
 
-// Circle (x,z,r) against wall cells and furniture solids. Axis-separated
+// Circle (x,z,r) against wall cells, furniture solids, and intact chairs. Axis-separated
 // movement calls this per axis so the player slides along shelves.
-priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
+priv fn World.blocked(w: World, x: f32, z: f32, r: f32, jumping_over: bool) -> bool {
     let x0 = ((x - r) / CELL).to_i64()
     let x1 = ((x + r) / CELL).to_i64()
     let z0 = ((z - r) / CELL).to_i64()
@@ -255,6 +268,18 @@ priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
             if sq_dist(x, z, nx, nz) < r * r { return true }
         }
         i += 1
+    }
+    if !jumping_over {
+        let ci: u64 = 0
+        while ci < w.scene.chairs.len() {
+            let ch = w.scene.chairs[ci]
+            if ch.intact && absf((ch.cx - pcx).to_f32()) <= 1.5 && absf((ch.cz - pcz).to_f32()) <= 1.5 {
+                let nx = clampf(x, ch.x - 0.34, ch.x + 0.34)
+                let nz = clampf(z, ch.z - 0.34, ch.z + 0.34)
+                if sq_dist(x, z, nx, nz) < r * r { return true }
+            }
+            ci += 1
+        }
     }
     false
 }
@@ -338,6 +363,19 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         w.emit(if w.torch { SND_CLICK_ON } else { SND_CLICK_OFF }, 0.0, 0.14, 0.0)
     }
 
+    if inp.len() > 6 && inp[6] > 0.5 && w.py_jump <= 0.001 {
+        w.pvy = 4.6
+    }
+    if w.py_jump > 0.0 || w.pvy > 0.0 {
+        w.py_jump = w.py_jump + w.pvy * dt
+        w.pvy = w.pvy - 14.0 * dt
+        if w.py_jump <= 0.0 {
+            w.py_jump = 0.0
+            w.pvy = 0.0
+        }
+    }
+    let jumping_over = w.py_jump > 0.28
+
     let run = inp[4] > 0.5
     let speed = if run { 5.4 } else { 3.2 }
     let fx = sinf(w.yaw)
@@ -351,14 +389,14 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     if mag > speed {
         let s = speed / mag
         let nx = w.px + vx * s * dt
-        if !w.blocked(nx, w.pz, 0.22) { w.px = nx }
+        if !w.blocked(nx, w.pz, 0.22, jumping_over) { w.px = nx }
         let nz = w.pz + vz * s * dt
-        if !w.blocked(w.px, nz, 0.22) { w.pz = nz }
+        if !w.blocked(w.px, nz, 0.22, jumping_over) { w.pz = nz }
     } else {
         let nx = w.px + vx * dt
-        if !w.blocked(nx, w.pz, 0.22) { w.px = nx }
+        if !w.blocked(nx, w.pz, 0.22, jumping_over) { w.px = nx }
         let nz = w.pz + vz * dt
-        if !w.blocked(w.px, nz, 0.22) { w.pz = nz }
+        if !w.blocked(w.px, nz, 0.22, jumping_over) { w.pz = nz }
     }
     if w.moving > 0.5 {
         w.bob = w.bob + dt * (if run { 11.0 } else { 8.0 })
@@ -436,7 +474,17 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         }
     }
     let mspeed = if w.alert { 3.55 } else { 1.7 }
-    if w.path_i < w.path.len() {
+    if w.smash_cd > 0.0 {
+        w.smash_cd = w.smash_cd - dt
+        if w.smash_cd <= 0.0 {
+            w.smash_cd = 0.0
+            if w.smash_idx < w.scene.chairs.len() {
+                w.scene.chairs[w.smash_idx].intact = false
+                w.emit(SND_CLANG, w.scene.chairs[w.smash_idx].x, w.scene.chairs[w.smash_idx].z, 1.0)
+            }
+            w.smash_idx = 999
+        }
+    } else if w.path_i < w.path.len() {
         let cell = w.path[w.path_i]
         let tx = cell_center(cell % MAP_W)
         let tz = cell_center(cell / MAP_W)
@@ -448,8 +496,25 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         } else {
             w.mvx = dx / d
             w.mvz = dz / d
-            w.mx = w.mx + w.mvx * mspeed * dt
-            w.mz = w.mz + w.mvz * mspeed * dt
+            let nmx = w.mx + w.mvx * mspeed * dt
+            let nmz = w.mz + w.mvz * mspeed * dt
+            let hit_ci: u64 = 999
+            let ci: u64 = 0
+            while ci < w.scene.chairs.len() {
+                let ch = w.scene.chairs[ci]
+                if ch.intact && sq_dist(nmx, nmz, ch.x, ch.z) < 0.72 * 0.72 {
+                    hit_ci = ci
+                }
+                ci += 1
+            }
+            if hit_ci < w.scene.chairs.len() {
+                w.smash_idx = hit_ci
+                w.smash_cd = 0.85
+                w.emit(SND_STING, w.mx, w.mz, 0.85)
+            } else {
+                w.mx = nmx
+                w.mz = nmz
+            }
         }
     }
 

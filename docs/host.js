@@ -332,7 +332,7 @@ addEventListener('keydown', (ev) => {
   keys[ev.code] = true;
   if (ev.repeat) return;
   if (ev.code === 'KeyF') torchEdge = 1;
-  if (ev.code === 'KeyE') useEdge = 1;
+  if (ev.code === 'KeyE' || ev.code === 'Space') useEdge = 1;
   if (ev.code === 'KeyM') mapWrap.classList.toggle('hidden');
   if (ev.code === 'KeyR') restartEdge = 1;
 });

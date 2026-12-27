@@ -172,7 +172,8 @@ for (let t = 0; t < 60 * 90 && wi < best.length; t++) {
     if (nb && nb.length > 1) { best = nb; wi = 1; }
   }
   const strafe = t < strafeUntil ? strafeSide : 0;
-  step([strafe, 1, delta / 0.0022, 0, 0, 0, 0, 0]);
+  const jump = t < strafeUntil ? 1 : 0;
+  step([strafe, 1, delta / 0.0022, 0, 0, 0, jump, 0]);
 }
 f = frame();
 assert(Math.abs(f[0] - startX) + Math.abs(f[2] - startZ) > 5, 'player moved through maze');

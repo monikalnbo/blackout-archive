@@ -105,7 +105,7 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     f.draws.clear()
     f.lights.clear()
 
-    let py = 1.46 + sinf(w.bob) * 0.040 * w.moving
+    let py = 1.46 + w.py_jump + sinf(w.bob) * 0.040 * w.moving
     let eye = v3(w.px, py, w.pz)
     let cp = cosf(w.pitch)
     let fwd = v3(sinf(w.yaw) * cp, sinf(w.pitch), cosf(w.yaw) * cp)
@@ -185,29 +185,41 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     f.draw(w.scene.door_leaf_l, leaf_l, 1.0)
     f.draw(w.scene.door_leaf_r, leaf_r, 1.0)
 
-    // The thing: hips/torso are ground-origin pieces; limbs hang from
-    // shoulder/elbow/hip/knee pivots. mphase is integrated in tick so
-    // the gait speed can change with alert without a phase jump.
+    // Hallway barricade chairs: upright when intact, knocked flat when smashed.
+    let ci: u64 = 0
+    while ci < w.scene.chairs.len() {
+        let ch = w.scene.chairs[ci]
+        let cm = if ch.intact {
+            at3(ch.x, 0.0, ch.z).mul(M4.rot_y(ch.yaw))
+        } else {
+            at3(ch.x, 0.06, ch.z).mul(M4.rot_y(ch.yaw)).mul(M4.rot_x(PI * 0.48))
+        }
+        f.draw(w.scene.chair, cm, 1.0)
+        ci += 1
+    }
+
+    // The thing: gaunt hunched silhouette; raises and slashes arms when smashing a chair.
     let phase = w.mphase
     let sp = sinf(phase)
-    let swing = sp * (if w.alert { 0.5 } else { 0.28 })
+    let swing = sp * (if w.alert { 0.48 } else { 0.26 })
     let step = sp * (if w.alert { 0.62 } else { 0.45 })
-    let sway = sp * 0.07
+    let sway = sp * 0.08
     let bob_y = absf(sp) * 0.05
-    let breathe = 1.0 + 0.02 * sinf(w.time * 2.1)
+    let breathe = 1.0 + 0.025 * sinf(w.time * 2.1)
+    let chop = if w.smash_cd > 0.0 { sinf((1.0 - w.smash_cd / 0.85) * PI) * 1.45 } else { 0.0 }
     let root = at3(w.mx, 0.0, w.mz).mul(M4.rot_y(std.f32.atan2(w.mvx, w.mvz)))
     let hips = root.mul(at3(sway * 0.4, bob_y, 0.0)).mul(M4.rot_z(sway * 0.5))
     let torso = root.mul(at3(sway * 0.6, bob_y, 0.02))
-        .mul(M4.rot_x(0.06 + alert_f * 0.08))
+        .mul(M4.rot_x(0.08 + alert_f * 0.12 + chop * 0.22))
         .mul(M4.scale(v3(breathe, 1.0, breathe)))
-    let uarm_l = torso.mul(at3(-0.44, 2.52, 0.06)).mul(M4.rot_x(swing))
-    let farm_l = uarm_l.mul(at3(-0.14, -0.74, -0.06)).mul(M4.rot_x(-0.35 + swing * 0.4))
-    let uarm_r = torso.mul(at3(0.44, 2.52, 0.06)).mul(M4.rot_x(-swing))
-    let farm_r = uarm_r.mul(at3(0.14, -0.74, -0.06)).mul(M4.rot_x(-0.35 - swing * 0.4))
-    let thigh_l = root.mul(at3(-0.17, 1.30 + bob_y, 0.0)).mul(M4.rot_x(-step))
-    let shin_l = thigh_l.mul(at3(-0.05, -0.58, 0.0)).mul(M4.rot_x(maxf(0.0, sp) * 0.7))
-    let thigh_r = root.mul(at3(0.17, 1.30 + bob_y, 0.0)).mul(M4.rot_x(step))
-    let shin_r = thigh_r.mul(at3(0.05, -0.58, 0.0)).mul(M4.rot_x(maxf(0.0, -sp) * 0.7))
+    let uarm_l = torso.mul(at3(-0.34, 2.24, 0.14)).mul(M4.rot_x(swing - chop))
+    let farm_l = uarm_l.mul(at3(-0.08, -0.70, 0.04)).mul(M4.rot_x(-0.45 + swing * 0.35 - chop * 0.3))
+    let uarm_r = torso.mul(at3(0.34, 2.24, 0.14)).mul(M4.rot_x(-swing - chop))
+    let farm_r = uarm_r.mul(at3(0.08, -0.70, 0.04)).mul(M4.rot_x(-0.45 - swing * 0.35 - chop * 0.3))
+    let thigh_l = root.mul(at3(-0.14, 1.24 + bob_y, 0.0)).mul(M4.rot_x(-step))
+    let shin_l = thigh_l.mul(at3(-0.03, -0.58, 0.0)).mul(M4.rot_x(maxf(0.0, sp) * 0.7))
+    let thigh_r = root.mul(at3(0.14, 1.24 + bob_y, 0.0)).mul(M4.rot_x(step))
+    let shin_r = thigh_r.mul(at3(0.03, -0.58, 0.0)).mul(M4.rot_x(maxf(0.0, -sp) * 0.7))
     let mon = w.scene.monster
     f.draw(mon[MON_HIPS], hips, 1.0)
     f.draw(mon[MON_TORSO], torso, 1.0)
