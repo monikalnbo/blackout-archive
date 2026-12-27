@@ -55,7 +55,8 @@ const [wasm, shadowCode, sceneCode, postCode] = await Promise.all([
   fetch('shaders/post.wgsl').then((r) => r.text()),
 ]);
 const e = wasm.instance.exports;
-const world = e.ba_new();
+const randSeed = () => ((Date.now() ^ (Math.random() * 0xffffffff)) >>> 0) || 1;
+const world = e.ba_new_seed ? e.ba_new_seed(randSeed()) : e.ba_new();
 const alloc = (floats) => e.blood_alloc(floats * 4, 16) >>> 0;
 const view = (p, n) => new Float32Array(e.memory.buffer, p, n);
 // Growable wasm scratch (pointers stay valid if memory grows; views don't).
@@ -336,8 +337,7 @@ addEventListener('keydown', (ev) => {
   if (ev.code === 'KeyF') torchEdge = 1;
   if (ev.code === 'KeyE' || ev.code === 'Space') useEdge = 1;
   if (ev.code === 'KeyM') mapWrap.classList.toggle('hidden');
-  if (ev.code === 'KeyM') mapWrap.classList.toggle('hidden');
-  if (ev.code === 'KeyR') restartEdge = 1;
+  if (ev.code === 'KeyR') location.reload();
 });
 addEventListener('keyup', (ev) => { keys[ev.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });

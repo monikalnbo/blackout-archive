@@ -24,6 +24,12 @@ priv fn copy_out(v: Vec<f32>, mut out: [f32]) -> u32 {
 @export("ba_new")
 pub fn ba_new() -> u64 { std.hot.box_new<Root>(Root { world: World.new(0) }) }
 
+@export("ba_new_seed")
+pub fn ba_new_seed(seed: u32) -> u64 {
+    let s: u64 = seed.to_u64()
+    std.hot.box_new<Root>(Root { world: World.new(if s == 0 { 1 } else { s }) })
+}
+
 // Scene mesh vertex floats, so the page can size its buffer.
 // Builds monolithic scene on demand if only dynamic parts were built at startup.
 @export("ba_mesh_len")
