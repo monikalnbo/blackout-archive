@@ -1,17 +1,8 @@
 namespace ba
 
-// The archive stacks. # wall, . floor, P player, M the thing,
-// F a file to recover (5), B a battery (3), E the exit door.
-// One cell is 2 metres. The maze is fully connected.
-// Gameplay only: the scene mesh is built once in new() and borrowed by
-// frame.blood; sound is emitted as events [code, pan, vol, delay] for
-// the host to play from audio.blood PCM.
-
-pub const MAP_W: i64 = 23
-pub const MAP_H: i64 = 17
-pub const CELL: f32 = 2.0
-
-priv const MAP_TEXT: str = "#######################\n#P....#.......#......F#\n#.##..#..###..#..##...#\n#..#.....#....#.B#..#.#\n#..####..#..###..#....#\n#......#.#.....#..###.#\n#.####.#.#####.#....#.#\n#.#..#...#.F.#...##.#.#\n#.#..#####.#.#####..#.#\n#.#......#.#.....#..#.#\n#.######.#.#####.#.##.#\n#B.....#...#...#.#..F.#\n#.####.#####.#.#.####.#\n#..F.#.....#.#.#....#.#\n#.##.#####.#...####.#.#\n#F...#...B...M....#..E#\n#######################"
+// Core game world: state, player movement/collision/jumping, pickups,
+// and audio/torch timers. Maze generation lives in maze.blood; monster AI
+// lives in monster.blood.
 
 @derive(Copy)
 pub struct Pickup {
@@ -83,7 +74,7 @@ pub fn sq_dist(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     dx * dx + dz * dz
 }
 
-priv fn World.solid(w: World, cx: i64, cz: i64) -> bool {
+pub fn World.solid(w: World, cx: i64, cz: i64) -> bool {
     if cx < 0 || cz < 0 || cx >= MAP_W || cz >= MAP_H { return true }
     w.cells[(cz * MAP_W + cx).to_u64()] == 1
 }
@@ -91,7 +82,7 @@ priv fn World.solid(w: World, cx: i64, cz: i64) -> bool {
 // Facing for a prop standing in cell (cx, cz): toward the first open
 // neighbour, south first, then east, north, west. Local front is +z,
 // so yaw = atan2(dx, dz).
-priv fn World.open_yaw(w: World, cx: i64, cz: i64) -> f32 {
+pub fn World.open_yaw(w: World, cx: i64, cz: i64) -> f32 {
     let d: i64 = 0
     while d < 4 {
         let dx: i64 = 0
@@ -107,207 +98,7 @@ priv fn World.open_yaw(w: World, cx: i64, cz: i64) -> f32 {
 
 pub fn World.new(seed: u64) -> World {
     let w = World {}
-    if seed != 0 {
-        w.rng = 88172645463325252 ^ (seed * 2654435761)
-        let _ = w.rand()
-        let _ = w.rand()
-        let _ = w.rand()
-        let total = (MAP_W * MAP_H).to_u64()
-        let ci: u64 = 0
-        while ci < total {
-            w.cells.push(1)
-            ci += 1
-        }
-        // Randomized DFS maze on odd coordinates.
-        let stack: Vec<i64> = []
-        w.cells[(1 * MAP_W + 1).to_u64()] = 0
-        stack.push(1)
-        stack.push(1)
-        while stack.len() >= 2 {
-            let cz = stack[stack.len() - 1]
-            let cx = stack[stack.len() - 2]
-            let dirs: Vec<i64> = []
-            let d: i64 = 0
-            while d < 4 {
-                let dx: i64 = if d == 0 { 1 } else if d == 1 { -1 } else { 0 }
-                let dz: i64 = if d == 2 { 1 } else if d == 3 { -1 } else { 0 }
-                let nx = cx + dx * 2
-                let nz = cz + dz * 2
-                if nx >= 1 && nx < MAP_W - 1 && nz >= 1 && nz < MAP_H - 1 && w.solid(nx, nz) {
-                    dirs.push(d)
-                }
-                d += 1
-            }
-            if dirs.len() == 0 {
-                let _ = stack.pop() ?? 0
-                let _ = stack.pop() ?? 0
-            } else {
-                let pick = dirs[(w.rand() * dirs.len().to_f32()).to_u64() % dirs.len()]
-                let dx: i64 = if pick == 0 { 1 } else if pick == 1 { -1 } else { 0 }
-                let dz: i64 = if pick == 2 { 1 } else if pick == 3 { -1 } else { 0 }
-                w.cells[((cz + dz) * MAP_W + (cx + dx)).to_u64()] = 0
-                w.cells[((cz + dz * 2) * MAP_W + (cx + dx * 2)).to_u64()] = 0
-                stack.push(cx + dx * 2)
-                stack.push(cz + dz * 2)
-            }
-        }
-        w.px = cell_center(1)
-        w.pz = cell_center(1)
-        w.start_px = w.px
-        w.start_pz = w.pz
-        w.exit_x = cell_center(MAP_W - 2)
-        w.exit_z = cell_center(MAP_H - 2)
-        w.mx = cell_center(MAP_W / 2)
-        w.mz = cell_center(MAP_H - 2)
-        w.start_mx = w.mx
-        w.start_mz = w.mz
-    } else {
-        let cx: i64 = 0
-        let cz: i64 = 0
-        let i: u64 = 0
-        while i < MAP_TEXT.len() {
-            let b = MAP_TEXT.byte(i)
-            if b == 10 {
-                cz += 1
-                cx = 0
-            } else {
-                let x = cell_center(cx)
-                let z = cell_center(cz)
-                if b == 35 {
-                    w.cells.push(1)
-                } else {
-                    w.cells.push(0)
-                    if b == 80 {
-                        w.px = x
-                        w.pz = z
-                        w.start_px = x
-                        w.start_pz = z
-                    } else if b == 77 {
-                        w.mx = x
-                        w.mz = z
-                        w.start_mx = x
-                        w.start_mz = z
-                    } else if b == 70 {
-                        w.pickups.push(Pickup { x, z, kind: 0, active: true, yaw: 0.0 })
-                        w.total_files += 1
-                    } else if b == 66 {
-                        w.pickups.push(Pickup { x, z, kind: 1, active: true, yaw: 0.0 })
-                    } else if b == 69 {
-                        w.exit_x = x
-                        w.exit_z = z
-                    }
-                }
-                cx += 1
-            }
-            i += 1
-        }
-    }
-    // Eliminate dead ends (braid maze): any floor cell with 3+ wall neighbours
-    // opens one interior wall into an adjacent corridor so players can always loop.
-    let pass: i64 = 0
-    while pass < 3 {
-        let bz: i64 = 1
-        while bz < MAP_H - 1 {
-            let bx: i64 = 1
-            while bx < MAP_W - 1 {
-                if !w.solid(bx, bz) {
-                    let wc: i64 = 0
-                    if w.solid(bx + 1, bz) { wc += 1 }
-                    if w.solid(bx - 1, bz) { wc += 1 }
-                    if w.solid(bx, bz + 1) { wc += 1 }
-                    if w.solid(bx, bz - 1) { wc += 1 }
-                    if wc >= 3 {
-                        let opened = false
-                        // Prefer opening a wall that connects directly to another floor cell.
-                        let d: i64 = 0
-                        while d < 4 && !opened {
-                            let dx: i64 = if d == 0 { 1 } else if d == 1 { -1 } else { 0 }
-                            let dz: i64 = if d == 2 { 1 } else if d == 3 { -1 } else { 0 }
-                            let nx = bx + dx
-                            let nz = bz + dz
-                            let fx = bx + dx * 2
-                            let fz = bz + dz * 2
-                            if nx >= 1 && nx < MAP_W - 1 && nz >= 1 && nz < MAP_H - 1 && w.solid(nx, nz) {
-                                if fx >= 1 && fx < MAP_W - 1 && fz >= 1 && fz < MAP_H - 1 && !w.solid(fx, fz) {
-                                    w.cells[(nz * MAP_W + nx).to_u64()] = 0
-                                    opened = true
-                                }
-                            }
-                            d += 1
-                        }
-                        if !opened {
-                            let d2: i64 = 0
-                            while d2 < 4 && !opened {
-                                let dx: i64 = if d2 == 0 { 1 } else if d2 == 1 { -1 } else { 0 }
-                                let dz: i64 = if d2 == 2 { 1 } else if d2 == 3 { -1 } else { 0 }
-                                let nx = bx + dx
-                                let nz = bz + dz
-                                if nx >= 1 && nx < MAP_W - 1 && nz >= 1 && nz < MAP_H - 1 && w.solid(nx, nz) {
-                                    w.cells[(nz * MAP_W + nx).to_u64()] = 0
-                                    opened = true
-                                }
-                                d2 += 1
-                            }
-                        }
-                    }
-                }
-                bx += 1
-            }
-            bz += 1
-        }
-        pass += 1
-    }
-    if seed != 0 {
-        // Place monster far from spawn and exit, then place 5 files + 3 batteries.
-        let m_tries: i64 = 0
-        while m_tries < 60 {
-            let rx = 1 + (w.rand() * (MAP_W - 2).to_f32()).to_i64()
-            let rz = 1 + (w.rand() * (MAP_H - 2).to_f32()).to_i64()
-            if !w.solid(rx, rz) {
-                let tx = cell_center(rx)
-                let tz = cell_center(rz)
-                if sq_dist(tx, tz, w.px, w.pz) > 196.0 && sq_dist(tx, tz, w.exit_x, w.exit_z) > 36.0 {
-                    w.mx = tx
-                    w.mz = tz
-                    w.start_mx = tx
-                    w.start_mz = tz
-                    m_tries = 60
-                }
-            }
-            m_tries += 1
-        }
-        let target_files: u32 = 5
-        let target_batts: u32 = 3
-        let placed_files: u32 = 0
-        let placed_batts: u32 = 0
-        let tries: i64 = 0
-        while tries < 400 && (placed_files < target_files || placed_batts < target_batts) {
-            let rx = 1 + (w.rand() * (MAP_W - 2).to_f32()).to_i64()
-            let rz = 1 + (w.rand() * (MAP_H - 2).to_f32()).to_i64()
-            if !w.solid(rx, rz) {
-                let tx = cell_center(rx)
-                let tz = cell_center(rz)
-                let ok = sq_dist(tx, tz, w.px, w.pz) > 25.0 && sq_dist(tx, tz, w.exit_x, w.exit_z) > 16.0
-                let pi: u64 = 0
-                while pi < w.pickups.len() && ok {
-                    if sq_dist(tx, tz, w.pickups[pi].x, w.pickups[pi].z) < 20.0 { ok = false }
-                    pi += 1
-                }
-                if ok {
-                    if placed_files < target_files {
-                        w.pickups.push(Pickup { x: tx, z: tz, kind: 0, active: true, yaw: 0.0 })
-                        placed_files += 1
-                    } else {
-                        w.pickups.push(Pickup { x: tx, z: tz, kind: 1, active: true, yaw: 0.0 })
-                        placed_batts += 1
-                    }
-                }
-            }
-            tries += 1
-        }
-        w.total_files = placed_files
-        w.yaw = w.open_yaw(1, 1)
-    }
+    build_maze_world(mut w, seed)
     // Fixed prop facing from the parsed maze, then build the scene once.
     let j: u64 = 0
     while j < w.pickups.len() {
@@ -374,7 +165,7 @@ pub fn World.reset(mut w: World, seed: u64) {
     if seed != 0 { w.rng = seed }
 }
 
-priv fn World.rand(mut w: World) -> f32 {
+pub fn World.rand(mut w: World) -> f32 {
     let s = w.rng
     s = s ^ (s << 13)
     s = s ^ (s >> 7)
@@ -384,7 +175,7 @@ priv fn World.rand(mut w: World) -> f32 {
 }
 
 // Queue one sound event [code, pan, vol, delay] for the host.
-priv fn World.emit(mut w: World, code: u32, pan: f32, vol: f32, delay: f32) {
+pub fn World.emit(mut w: World, code: u32, pan: f32, vol: f32, delay: f32) {
     w.events.push(code.to_f32())
     w.events.push(clampf(pan, -1.0, 1.0))
     w.events.push(vol)
@@ -392,7 +183,7 @@ priv fn World.emit(mut w: World, code: u32, pan: f32, vol: f32, delay: f32) {
 }
 
 // Stereo pan for a world point relative to the player's facing.
-priv fn World.pan_to(w: World, x: f32, z: f32) -> f32 {
+pub fn World.pan_to(w: World, x: f32, z: f32) -> f32 {
     let dx = x - w.px
     let dz = z - w.pz
     let d = sqrtf(dx * dx + dz * dz)
@@ -400,25 +191,7 @@ priv fn World.pan_to(w: World, x: f32, z: f32) -> f32 {
     clampf((dx * cosf(w.yaw) - dz * sinf(w.yaw)) / d, -1.0, 1.0) * 0.8
 }
 
-// Grid line-of-sight check between player and monster so shelves block vision.
-priv fn World.has_los(w: World) -> bool {
-    let dx = w.px - w.mx
-    let dz = w.pz - w.mz
-    let dist = sqrtf(dx * dx + dz * dz)
-    if dist < 0.2 { return true }
-    let steps = (dist / 0.35).to_i64() + 1
-    let i: i64 = 1
-    while i < steps {
-        let t = i.to_f32() / steps.to_f32()
-        let x = w.mx + dx * t
-        let z = w.mz + dz * t
-        if w.solid((x / CELL).to_i64(), (z / CELL).to_i64()) { return false }
-        i += 1
-    }
-    true
-}
-
-// Circle (x,z,r) against wall cells, furniture solids, and intact chairs. Axis-separated
+// One simulation step. inp: [strafe, forward, look_dx, look_dy, run,
 // movement calls this per axis so the player slides along shelves.
 priv fn World.blocked(w: World, x: f32, z: f32, r: f32, jumping_over: bool) -> bool {
     let x0 = ((x - r) / CELL).to_i64()
@@ -492,60 +265,7 @@ priv fn World.move_z(mut w: World, dz: f32, r: f32, jumping_over: bool) {
     }
 }
 
-// Breadth-first path over floor cells from (sx,sz) to (tx,tz).
-// Fills w.path with cell indices, start excluded, target included.
-priv fn World.find_path(mut w: World, sx: i64, sz: i64, tx: i64, tz: i64) {
-    w.path = []
-    w.path_i = 0
-    let total = (MAP_W * MAP_H).to_u64()
-    let prev: Vec<i64> = []
-    let i: u64 = 0
-    while i < total {
-        prev.push(-2)
-        i += 1
-    }
-    let queue: Vec<i64> = []
-    let start = sz * MAP_W + sx
-    let target = tz * MAP_W + tx
-    prev[start.to_u64()] = -1
-    queue.push(start)
-    let head: u64 = 0
-    while head < queue.len() {
-        let cur = queue[head]
-        head += 1
-        if cur == target { head = queue.len() }
-        let cx = cur % MAP_W
-        let cz = cur / MAP_W
-        let d: i64 = 0
-        while d < 4 {
-            let nx = cx
-            let nz = cz
-            if d == 0 { nx += 1 } else if d == 1 { nx -= 1 } else if d == 2 { nz += 1 } else { nz -= 1 }
-            if !w.solid(nx, nz) {
-                let ni = nz * MAP_W + nx
-                if prev[ni.to_u64()] == -2 {
-                    prev[ni.to_u64()] = cur
-                    queue.push(ni)
-                }
-            }
-            d += 1
-        }
-    }
-    if prev[target.to_u64()] == -2 { return }
-    let rev: Vec<i64> = []
-    let cur = target
-    while cur != -1 && cur != start {
-        rev.push(cur)
-        cur = prev[cur.to_u64()]
-    }
-    let j = rev.len()
-    while j > 0 {
-        j -= 1
-        w.path.push(rev[j])
-    }
-}
-
-// One simulation step. inp: [strafe, forward, look_dx, look_dy, run,
+// Circle (x,z,r) against wall cells, furniture solids, and intact chairs. Axis-separated
 // torch_edge, use_edge, restart_edge, aspect]. Returns state 0/1/2.
 pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     let dt = clampf(dt_in, 0.0, 0.05)
@@ -645,123 +365,7 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         i += 1
     }
 
-    // The thing in the stacks. It hears running (or close footsteps) and
-    // only sees you with clear line-of-sight; hiding behind shelves breaks
-    // its hunt after 3.5s.
-    let mdist = sqrtf(sq_dist(w.px, w.pz, w.mx, w.mz))
-    let los = w.has_los()
-    let hear = if run && w.moving > 0.5 { 11.0 } else if w.moving > 0.5 { 3.5 } else { 1.6 }
-    let see = if w.torch { 12.0 } else { 5.0 }
-    if mdist < hear || (mdist < see && los) {
-        w.hunt_t = 3.5
-    } else {
-        w.hunt_t = maxf(0.0, w.hunt_t - dt)
-    }
-    w.alert = w.hunt_t > 0.0
-    if w.alert && !w.prev_alert {
-        w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.16, 0.0)
-    }
-    w.prev_alert = w.alert
-    w.mphase = w.mphase + dt * (if w.alert { 4.6 } else { 3.0 })
-    if w.smash_cd <= 0.0 {
-        w.repath = w.repath - dt
-        if w.repath <= 0.0 {
-            w.repath = 0.45
-            let mcx = (w.mx / CELL).to_i64()
-            let mcz = (w.mz / CELL).to_i64()
-            if w.alert {
-                w.find_path(mcx, mcz, (w.px / CELL).to_i64(), (w.pz / CELL).to_i64())
-            } else if w.path_i >= w.path.len() || w.path.len() == 0 {
-                // Random roaming: pick a random open corridor cell away from the exit.
-                let tries: i64 = 0
-                let found_patrol = false
-                while tries < 24 && !found_patrol {
-                    let rx = 1 + (w.rand() * (MAP_W - 2).to_f32()).to_i64()
-                    let rz = 1 + (w.rand() * (MAP_H - 2).to_f32()).to_i64()
-                    if rx >= 1 && rx < MAP_W - 1 && rz >= 1 && rz < MAP_H - 1 && !w.solid(rx, rz) {
-                        let px_t = cell_center(rx)
-                        let pz_t = cell_center(rz)
-                        if sq_dist(px_t, pz_t, w.exit_x, w.exit_z) > 36.0 && (rx != mcx || rz != mcz) {
-                            w.find_path(mcx, mcz, rx, rz)
-                            found_patrol = true
-                        }
-                    }
-                    tries += 1
-                }
-            }
-        }
-    }
-    let mspeed = if w.alert { 2.95 } else { 1.55 }
-    if w.smash_cd > 0.0 {
-        w.smash_cd = w.smash_cd - dt
-        if w.smash_cd <= 0.0 {
-            w.smash_cd = 0.0
-            if w.smash_idx < w.scene.chairs.len() {
-                w.scene.chairs[w.smash_idx].intact = false
-                let ch = w.scene.chairs[w.smash_idx]
-                w.emit(SND_CLANG, w.pan_to(ch.x, ch.z), 0.35, 0.0)
-            }
-            w.smash_idx = 999
-        }
-    } else {
-        let tx = w.mx
-        let tz = w.mz
-        let have_target = false
-        if w.alert && los {
-            tx = w.px
-            tz = w.pz
-            have_target = true
-        } else if w.path_i < w.path.len() {
-            let cell = w.path[w.path_i]
-            tx = cell_center(cell % MAP_W)
-            tz = cell_center(cell / MAP_W)
-            let pdx = tx - w.mx
-            let pdz = tz - w.mz
-            if pdx * pdx + pdz * pdz < 0.25 * 0.25 {
-                w.path_i += 1
-            } else {
-                have_target = true
-            }
-        }
-        if have_target {
-            let dx = tx - w.mx
-            let dz = tz - w.mz
-            let d = sqrtf(dx * dx + dz * dz)
-            if d > 0.05 {
-                w.mvx = dx / d
-                w.mvz = dz / d
-                let nmx = w.mx + w.mvx * mspeed * dt
-                let nmz = w.mz + w.mvz * mspeed * dt
-                let hit_ci: u64 = 999
-                let ci: u64 = 0
-                while ci < w.scene.chairs.len() {
-                    let ch = w.scene.chairs[ci]
-                    if ch.intact && sq_dist(nmx, nmz, ch.x, ch.z) < 0.72 * 0.72 {
-                        hit_ci = ci
-                    }
-                    ci += 1
-                }
-                if hit_ci < w.scene.chairs.len() {
-                    w.smash_idx = hit_ci
-                    w.smash_cd = 0.85
-                    w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.25, 0.0)
-                } else {
-                    let exit_d2 = sq_dist(w.mx, w.mz, w.exit_x, w.exit_z)
-                    if !w.solid((nmx / CELL).to_i64(), (w.mz / CELL).to_i64()) {
-                        if sq_dist(nmx, w.mz, w.exit_x, w.exit_z) >= 10.24 || sq_dist(nmx, w.mz, w.exit_x, w.exit_z) > exit_d2 {
-                            w.mx = nmx
-                        }
-                    }
-                    let cur_exit_d2 = sq_dist(w.mx, w.mz, w.exit_x, w.exit_z)
-                    if !w.solid((w.mx / CELL).to_i64(), (nmz / CELL).to_i64()) {
-                        if sq_dist(w.mx, nmz, w.exit_x, w.exit_z) >= 10.24 || sq_dist(w.mx, nmz, w.exit_x, w.exit_z) > cur_exit_d2 {
-                            w.mz = nmz
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let mdist = step_monster(mut w, dt, run)
 
     // Torch flicker: the closer it is, the worse the light behaves.
     // Smoothed and floored so it stutters instead of blacking out.
