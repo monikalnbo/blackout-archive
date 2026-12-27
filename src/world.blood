@@ -52,6 +52,7 @@ pub struct World {
     mphase: f32 = 0.0
     smash_cd: f32 = 0.0
     smash_idx: u64 = 999
+    hunt_t: f32 = 0.0
     alert: bool = false
     prev_alert: bool = false
     path: Vec<i64> = []
@@ -191,6 +192,7 @@ pub fn World.reset(mut w: World, seed: u64) {
     w.mphase = 0.0
     w.smash_cd = 0.0
     w.smash_idx = 999
+    w.hunt_t = 0.0
     w.alert = false
     let ci: u64 = 0
     while ci < w.scene.chairs.len() {
@@ -483,34 +485,43 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     }
 
     // The thing in the stacks. It hears running (or close footsteps) and
-    // only sees you with clear line-of-sight; hiding behind shelves works.
+    // only sees you with clear line-of-sight; hiding behind shelves breaks
+    // its hunt after 3.5s.
     let mdist = sqrtf(sq_dist(w.px, w.pz, w.mx, w.mz))
+    let los = w.has_los()
     let hear = if run && w.moving > 0.5 { 11.0 } else if w.moving > 0.5 { 3.5 } else { 1.6 }
     let see = if w.torch { 12.0 } else { 5.0 }
-    w.alert = mdist < hear || (mdist < see && w.has_los())
+    if mdist < hear || (mdist < see && los) {
+        w.hunt_t = 3.5
+    } else {
+        w.hunt_t = maxf(0.0, w.hunt_t - dt)
+    }
+    w.alert = w.hunt_t > 0.0
     if w.alert && !w.prev_alert {
         w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.16, 0.0)
     }
     w.prev_alert = w.alert
     w.mphase = w.mphase + dt * (if w.alert { 4.6 } else { 3.0 })
-    w.repath = w.repath - dt
-    if w.repath <= 0.0 {
-        w.repath = 0.45
-        let mcx = (w.mx / CELL).to_i64()
-        let mcz = (w.mz / CELL).to_i64()
-        if w.alert {
-            w.find_path(mcx, mcz, (w.px / CELL).to_i64(), (w.pz / CELL).to_i64())
-        } else {
-            let targets: Vec<Pickup> = []
-            let j: u64 = 0
-            while j < w.pickups.len() {
-                if w.pickups[j].kind == 0 { targets.push(w.pickups[j]) }
-                j += 1
-            }
-            if targets.len() > 0 {
-                let t = targets[w.patrol_i % targets.len()]
-                if sq_dist(w.mx, w.mz, t.x, t.z) < 4.0 { w.patrol_i += 1 }
-                w.find_path(mcx, mcz, (t.x / CELL).to_i64(), (t.z / CELL).to_i64())
+    if w.smash_cd <= 0.0 {
+        w.repath = w.repath - dt
+        if w.repath <= 0.0 {
+            w.repath = 0.45
+            let mcx = (w.mx / CELL).to_i64()
+            let mcz = (w.mz / CELL).to_i64()
+            if w.alert {
+                w.find_path(mcx, mcz, (w.px / CELL).to_i64(), (w.pz / CELL).to_i64())
+            } else {
+                let targets: Vec<Pickup> = []
+                let j: u64 = 0
+                while j < w.pickups.len() {
+                    if w.pickups[j].kind == 0 { targets.push(w.pickups[j]) }
+                    j += 1
+                }
+                if targets.len() > 0 {
+                    let t = targets[w.patrol_i % targets.len()]
+                    if sq_dist(w.mx, w.mz, t.x, t.z) < 4.0 { w.patrol_i += 1 }
+                    w.find_path(mcx, mcz, (t.x / CELL).to_i64(), (t.z / CELL).to_i64())
+                }
             }
         }
     }
@@ -521,40 +532,57 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
             w.smash_cd = 0.0
             if w.smash_idx < w.scene.chairs.len() {
                 w.scene.chairs[w.smash_idx].intact = false
-                w.emit(SND_CLANG, w.scene.chairs[w.smash_idx].x, w.scene.chairs[w.smash_idx].z, 1.0)
+                let ch = w.scene.chairs[w.smash_idx]
+                w.emit(SND_CLANG, w.pan_to(ch.x, ch.z), 0.35, 0.0)
             }
             w.smash_idx = 999
         }
-    } else if w.path_i < w.path.len() {
-        let cell = w.path[w.path_i]
-        let tx = cell_center(cell % MAP_W)
-        let tz = cell_center(cell / MAP_W)
-        let dx = tx - w.mx
-        let dz = tz - w.mz
-        let d = sqrtf(dx * dx + dz * dz)
-        if d < 0.25 {
-            w.path_i += 1
-        } else {
-            w.mvx = dx / d
-            w.mvz = dz / d
-            let nmx = w.mx + w.mvx * mspeed * dt
-            let nmz = w.mz + w.mvz * mspeed * dt
-            let hit_ci: u64 = 999
-            let ci: u64 = 0
-            while ci < w.scene.chairs.len() {
-                let ch = w.scene.chairs[ci]
-                if ch.intact && sq_dist(nmx, nmz, ch.x, ch.z) < 0.72 * 0.72 {
-                    hit_ci = ci
-                }
-                ci += 1
-            }
-            if hit_ci < w.scene.chairs.len() {
-                w.smash_idx = hit_ci
-                w.smash_cd = 0.85
-                w.emit(SND_STING, w.mx, w.mz, 0.85)
+    } else {
+        let tx = w.mx
+        let tz = w.mz
+        let have_target = false
+        if w.alert && los {
+            tx = w.px
+            tz = w.pz
+            have_target = true
+        } else if w.path_i < w.path.len() {
+            let cell = w.path[w.path_i]
+            tx = cell_center(cell % MAP_W)
+            tz = cell_center(cell / MAP_W)
+            let pdx = tx - w.mx
+            let pdz = tz - w.mz
+            if pdx * pdx + pdz * pdz < 0.25 * 0.25 {
+                w.path_i += 1
             } else {
-                w.mx = nmx
-                w.mz = nmz
+                have_target = true
+            }
+        }
+        if have_target {
+            let dx = tx - w.mx
+            let dz = tz - w.mz
+            let d = sqrtf(dx * dx + dz * dz)
+            if d > 0.05 {
+                w.mvx = dx / d
+                w.mvz = dz / d
+                let nmx = w.mx + w.mvx * mspeed * dt
+                let nmz = w.mz + w.mvz * mspeed * dt
+                let hit_ci: u64 = 999
+                let ci: u64 = 0
+                while ci < w.scene.chairs.len() {
+                    let ch = w.scene.chairs[ci]
+                    if ch.intact && sq_dist(nmx, nmz, ch.x, ch.z) < 0.72 * 0.72 {
+                        hit_ci = ci
+                    }
+                    ci += 1
+                }
+                if hit_ci < w.scene.chairs.len() {
+                    w.smash_idx = hit_ci
+                    w.smash_cd = 0.85
+                    w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.25, 0.0)
+                } else {
+                    if !w.solid((nmx / CELL).to_i64(), (w.mz / CELL).to_i64()) { w.mx = nmx }
+                    if !w.solid((w.mx / CELL).to_i64(), (nmz / CELL).to_i64()) { w.mz = nmz }
+                }
             }
         }
     }
