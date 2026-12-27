@@ -70,9 +70,10 @@ const meshVerts = Math.floor(meshFloats / 13);
 const adapter = await navigator.gpu.requestAdapter();
 const device = await adapter.requestDevice();
 device.addEventListener('uncapturederror', (ev) => {
-  document.body.dataset.gpuerr = ev.error.message;
-  if (shot) msgEl.textContent = 'GPU: ' + ev.error.message;
-  console.error(ev.error.message);
+  if (!document.body.dataset.gpuerr) {
+    document.body.dataset.gpuerr = ev.error.message;
+    console.error(ev.error.message);
+  }
 });
 const ctx = canvas.getContext('webgpu');
 const format = navigator.gpu.getPreferredCanvasFormat();
@@ -121,6 +122,7 @@ const modelLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
     buffer: { type: 'uniform', hasDynamicOffset: true } }] });
 const shadowPipe = device.createRenderPipeline({
+  label: 'shadow',
   layout: device.createPipelineLayout({ bindGroupLayouts: [uniLayout, modelLayout] }),
   vertex: { module: device.createShaderModule({ code: shadowCode }),
             entryPoint: 'vs', buffers: vertexLayout },
@@ -129,6 +131,7 @@ const shadowPipe = device.createRenderPipeline({
 });
 const sceneModule = device.createShaderModule({ code: sceneCode });
 const scenePipe = device.createRenderPipeline({
+  label: 'scene',
   layout: device.createPipelineLayout({ bindGroupLayouts: [sceneUniLayout, modelLayout] }),
   vertex: { module: sceneModule, entryPoint: 'vs', buffers: vertexLayout },
   fragment: { module: sceneModule,
@@ -138,6 +141,7 @@ const scenePipe = device.createRenderPipeline({
 });
 const postModule = device.createShaderModule({ code: postCode });
 const postPipe = device.createRenderPipeline({
+  label: 'post',
   layout: 'auto',
   vertex: { module: postModule, entryPoint: 'vs' },
   fragment: { module: postModule,

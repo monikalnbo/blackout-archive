@@ -120,7 +120,7 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   else if (in.mat > 7.5 && in.mat < 8.5) { layer = 1; }
   else if (in.mat > 8.5) { layer = 6; spec_pow = 0.22; }
   if (layer >= 0) {
-    let texel = textureSampleLevel(tex_arr, tex_samp, in.uv, layer, 0.0).rgb;
+    let texel = textureSampleLevel(tex_arr, tex_samp, in.uv, u32(layer), 0.0).rgb;
     base *= texel;
   }
 
