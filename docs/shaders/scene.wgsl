@@ -168,11 +168,11 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   let fog = exp(-dist * 0.090);
   col = mix(vec3<f32>(0.003, 0.004, 0.007), col, fog);
 
-  // Red creep at the edges when it has your scent.
+  // Subtle dark-crimson vignette when it is hunting you (gentle on the eyes).
   if (u.misc.y > 0.5) {
-    col += vec3<f32>(0.10, 0.0, 0.0) * dot(in.ndc, in.ndc) * (0.6 + 0.4 * sin(u.misc.x * 6.0));
+    col += vec3<f32>(0.025, 0.002, 0.002) * dot(in.ndc, in.ndc);
   }
-  if (u.misc.z > 0.5 && u.misc.z < 1.5) { col = mix(col, vec3<f32>(0.25, 0.01, 0.01), 0.55); }
+  if (u.misc.z > 0.5 && u.misc.z < 1.5) { col = mix(col, vec3<f32>(0.12, 0.01, 0.01), 0.40); }
   if (u.misc.z > 1.5) { col = mix(col, vec3<f32>(0.30, 0.24, 0.12), 0.35); }
 
   return vec4<f32>(col, 1.0);

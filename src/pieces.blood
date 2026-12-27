@@ -523,106 +523,52 @@ priv fn monster_hips(mut m: Mesh) {
 
 priv fn monster_torso(mut m: Mesh) {
     let p = placer(0.0, 0.0, 0.0)
-    // Hunched, emaciated lathe torso: pinched waist, sharp ribcage, stooped shoulders.
+    // Coarse hunched torso with rough skin texture.
     p.lathe(mut m, 0.0, 1.26, 0.05,
-        [0.14, 0.0, 0.12, 0.20, 0.15, 0.42, 0.26, 0.72, 0.29, 0.92, 0.22, 1.06, 0.09, 1.16],
-        mon_skin(), Opt { mat: MAT_SKIN, seg: 14, sx: 1.15, sz: 0.72, pitch: 0.22, ..Opt {} })
-    // Protruding rib ridges + dorsal spine knobs.
-    let i: i64 = 0
-    while i < 5 {
-        let ry = 1.72 + i.to_f32() * 0.11
-        let rr = 0.28 - i.to_f32() * 0.022
-        p.torus(mut m, 0.0, ry, 0.10, rr, 0.015, mon_skin2(),
-            Opt { mat: MAT_SKIN, pitch: PI * 0.5 + 0.22, seg: 16, tube: 5, ..Opt {} })
-        p.ellipsoid(mut m, 0.0, ry + 0.04, -0.10, 0.032, 0.04, 0.05, mon_bone(), opt_skin())
-        i += 1
-    }
-    // Clavicle / shoulder ridges (tapered, no round spheres).
-    let si: i64 = 0
-    while si < 2 {
-        let s = if si == 0 { -1.0 } else { 1.0 }
-        p.rod(mut m, v3(0.0, 2.28, 0.12), v3(s * 0.34, 2.24, 0.14), 0.05, 0.065, mon_skin2(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-        si += 1
-    }
-    // Long crooked neck + gaunt skull head, sunken sockets, pinprick eyes, split jaw.
-    p.rod(mut m, v3(0.0, 2.32, 0.14), v3(0.0, 2.62, 0.30), 0.065, 0.052, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+        [0.15, 0.0, 0.13, 0.22, 0.17, 0.45, 0.27, 0.76, 0.29, 0.95, 0.22, 1.08, 0.10, 1.16],
+        mon_skin(), Opt { mat: MAT_SKIN, seg: 12, sx: 1.15, sz: 0.75, pitch: 0.22, ..Opt {} })
+    // Shoulders, crooked neck, coarse gaunt head, dim ember eyes.
+    p.rod(mut m, v3(-0.34, 2.24, 0.14), v3(0.34, 2.24, 0.14), 0.065, 0.065, mon_skin2(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.rod(mut m, v3(0.0, 2.32, 0.14), v3(0.0, 2.62, 0.30), 0.070, 0.056, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
     let hy = 2.74
     let hz = 0.35
-    p.ellipsoid(mut m, 0.0, hy + 0.05, hz - 0.02, 0.14, 0.21, 0.18, mon_skin2(), Opt { mat: MAT_SKIN, pitch: 0.25, ..Opt {} })
-    p.ellipsoid(mut m, 0.0, hy - 0.08, hz + 0.10, 0.10, 0.12, 0.13, mon_skin(), Opt { mat: MAT_SKIN, pitch: 0.25, ..Opt {} })
-    // Sunken dark eye sockets + tiny glowing crimson pinpricks inside.
+    p.ellipsoid(mut m, 0.0, hy + 0.04, hz, 0.14, 0.21, 0.18, mon_skin2(), Opt { mat: MAT_SKIN, pitch: 0.25, ..Opt {} })
+    p.box(mut m, 0.0, hy - 0.18, hz + 0.09, 0.14, 0.08, 0.22, mon_skin(), Opt { mat: MAT_SKIN, pitch: 0.38, ..Opt {} })
     let ei: i64 = 0
     while ei < 2 {
         let s = if ei == 0 { -1.0 } else { 1.0 }
-        p.ellipsoid(mut m, s * 0.062, hy + 0.03, hz + 0.13, 0.034, 0.038, 0.022, col(0.01, 0.01, 0.01), opt_plain())
-        p.ellipsoid(mut m, s * 0.062, hy + 0.03, hz + 0.145, 0.015, 0.015, 0.015,
-            col(1.0, 0.04, 0.02), Opt { mat: MAT_PLAIN, em: 2.8, ..Opt {} })
+        p.ellipsoid(mut m, s * 0.060, hy + 0.03, hz + 0.135, 0.030, 0.032, 0.020, col(0.01, 0.01, 0.01), opt_plain())
+        p.ellipsoid(mut m, s * 0.060, hy + 0.03, hz + 0.148, 0.014, 0.014, 0.014,
+            col(0.75, 0.22, 0.15), Opt { mat: MAT_PLAIN, em: 0.9, ..Opt {} })
         ei += 1
-    }
-    // Unhinged lower jaw + irregular jagged fangs.
-    let jaw_open = 0.24
-    p.box(mut m, 0.0, hy - 0.26, hz + 0.09, 0.14, 0.05, 0.24, mon_skin(),
-        Opt { mat: MAT_SKIN, pitch: 0.25 + jaw_open, ..Opt {} })
-    let t: i64 = -2
-    while t <= 2 {
-        let tf = t.to_f32()
-        let len_jit = 0.06 + absf(tf) * 0.012
-        p.rod(mut m, v3(tf * 0.032, hy - 0.16, hz + 0.20), v3(tf * 0.030, hy - 0.16 - len_jit, hz + 0.21),
-            0.009, 0.001, mon_bone(), Opt { mat: MAT_PLAIN, seg: 5, ..Opt {} })
-        p.rod(mut m, v3(tf * 0.030, hy - 0.24, hz + 0.19), v3(tf * 0.028, hy - 0.19, hz + 0.20),
-            0.008, 0.001, mon_bone(), Opt { mat: MAT_PLAIN, seg: 5, ..Opt {} })
-        t += 1
     }
 }
 
 priv fn monster_uarm(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.08, -0.70, -0.04), 0.062, 0.042, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-    p.ellipsoid(mut m, side * 0.08, -0.70, -0.04, 0.048, 0.055, 0.048, mon_skin2(), opt_skin())
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.08, -0.70, -0.04), 0.062, 0.044, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
 }
 
-// Overlong gaunt forearm + knotted hand + 4 long pale talons.
+// Long coarse forearm + simple claw hand.
 priv fn monster_farm(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
     let wx = -side * 0.04
     let wy = -0.88
     let wz = 0.14
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(wx, wy, wz), 0.042, 0.030, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-    p.ellipsoid(mut m, wx, wy - 0.05, wz, 0.045, 0.085, 0.040, mon_skin2(), opt_skin())
-    let f: i64 = -1
-    while f <= 2 {
-        let ff = f.to_f32() - 0.5
-        let bx = wx + ff * 0.034
-        let by = wy - 0.12
-        let bz = wz + 0.01
-        let mx2 = bx + ff * 0.018
-        let my2 = by - 0.17
-        let mz2 = bz + 0.06
-        p.rod(mut m, v3(bx, by, bz), v3(mx2, my2, mz2), 0.014, 0.010, mon_skin2(), Opt { mat: MAT_SKIN, seg: 5, ..Opt {} })
-        p.rod(mut m, v3(mx2, my2, mz2), v3(mx2 + ff * 0.010, my2 - 0.18, mz2 + 0.04),
-            0.009, 0.001, mon_bone(), Opt { mat: MAT_PLAIN, seg: 5, ..Opt {} })
-        f += 1
-    }
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(wx, wy, wz), 0.044, 0.032, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, wx, wy - 0.10, wz + 0.02, 0.050, 0.14, 0.045, mon_skin2(), opt_skin())
 }
 
 priv fn monster_thigh(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.03, -0.58, 0.0), 0.078, 0.050, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-    p.ellipsoid(mut m, side * 0.03, -0.58, 0.0, 0.052, 0.060, 0.052, mon_skin2(), opt_skin())
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.03, -0.58, 0.0), 0.078, 0.052, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
 }
 
 priv fn monster_shin(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
     let ax = -side * 0.015
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(ax, -0.60, 0.0), 0.048, 0.032, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-    p.ellipsoid(mut m, ax, -0.63, 0.08, 0.055, 0.038, 0.14, mon_skin2(), opt_skin())
-    let t: i64 = -1
-    while t <= 1 {
-        let tf = t.to_f32()
-        p.rod(mut m, v3(ax + tf * 0.035, -0.64, 0.20), v3(ax + tf * 0.05, -0.66, 0.34),
-            0.013, 0.001, mon_bone(), Opt { mat: MAT_PLAIN, seg: 5, ..Opt {} })
-        t += 1
-    }
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(ax, -0.60, 0.0), 0.050, 0.034, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, ax, -0.63, 0.08, 0.058, 0.040, 0.16, mon_skin2(), opt_skin())
 }
 
 /// Build all 10 monster parts into m, in MON_* index order, and return

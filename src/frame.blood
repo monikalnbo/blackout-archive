@@ -277,8 +277,8 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     })
     if mdist < 11.0 && w.state == 0 {
         cands.push(Cand {
-            x: w.mx, y: 1.95, z: w.mz, radius: 4.0,
-            cr: 1.0, cg: 0.16, cb: 0.10, inten: 0.55,
+            x: w.mx, y: 1.95, z: w.mz, radius: 2.8,
+            cr: 0.45, cg: 0.12, cb: 0.10, inten: 0.18,
             d2: sq_dist(w.px, w.pz, w.mx, w.mz),
         })
     }

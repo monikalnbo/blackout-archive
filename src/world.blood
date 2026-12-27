@@ -237,6 +237,24 @@ priv fn World.pan_to(w: World, x: f32, z: f32) -> f32 {
     clampf((dx * cosf(w.yaw) - dz * sinf(w.yaw)) / d, -1.0, 1.0) * 0.8
 }
 
+// Grid line-of-sight check between player and monster so shelves block vision.
+priv fn World.has_los(w: World) -> bool {
+    let dx = w.px - w.mx
+    let dz = w.pz - w.mz
+    let dist = sqrtf(dx * dx + dz * dz)
+    if dist < 0.2 { return true }
+    let steps = (dist / 0.35).to_i64() + 1
+    let i: i64 = 1
+    while i < steps {
+        let t = i.to_f32() / steps.to_f32()
+        let x = w.mx + dx * t
+        let z = w.mz + dz * t
+        if w.solid((x / CELL).to_i64(), (z / CELL).to_i64()) { return false }
+        i += 1
+    }
+    true
+}
+
 // Circle (x,z,r) against wall cells, furniture solids, and intact chairs. Axis-separated
 // movement calls this per axis so the player slides along shelves.
 priv fn World.blocked(w: World, x: f32, z: f32, r: f32, jumping_over: bool) -> bool {
@@ -441,12 +459,12 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         i += 1
     }
 
-    // The thing in the stacks. It hears running and sees torchlight;
-    // otherwise it patrols the file shelves.
+    // The thing in the stacks. It hears running (or close footsteps) and
+    // only sees you with clear line-of-sight; hiding behind shelves works.
     let mdist = sqrtf(sq_dist(w.px, w.pz, w.mx, w.mz))
-    let hear = if run && w.moving > 0.5 { 15.0 } else { 8.0 }
-    let see = if w.torch { 11.0 } else { 5.0 }
-    w.alert = mdist < hear || mdist < see
+    let hear = if run && w.moving > 0.5 { 11.0 } else if w.moving > 0.5 { 3.5 } else { 1.6 }
+    let see = if w.torch { 12.0 } else { 5.0 }
+    w.alert = mdist < hear || (mdist < see && w.has_los())
     if w.alert && !w.prev_alert {
         w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.16, 0.0)
     }
@@ -473,7 +491,7 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
             }
         }
     }
-    let mspeed = if w.alert { 3.55 } else { 1.7 }
+    let mspeed = if w.alert { 2.95 } else { 1.55 }
     if w.smash_cd > 0.0 {
         w.smash_cd = w.smash_cd - dt
         if w.smash_cd <= 0.0 {
@@ -556,7 +574,7 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         && sq_dist(w.px, w.pz, w.exit_x, w.exit_z) < 12.25) || w.state == 2 { 1.0 } else { 0.0 }
     w.door_open = w.door_open + clampf(door_target - w.door_open, -dt * 1.2, dt * 1.2)
 
-    if mdist < 0.95 {
+    if mdist < 0.78 {
         w.state = 1
         w.emit(SND_CAUGHT, 0.0, 0.55, 0.0)
     } else if w.files >= w.total_files && sq_dist(w.px, w.pz, w.exit_x, w.exit_z) < 2.56 {
