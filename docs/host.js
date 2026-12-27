@@ -400,9 +400,10 @@ function drawMinimap(g) {
     bctx.fillStyle = '#07090d';
     bctx.fillRect(0, 0, minimap.width, minimap.height);
     for (let cz = 0; cz < MAP_H; cz++) {
+      const py = (MAP_H - 1 - cz) * ch;
       for (let cx = 0; cx < MAP_W; cx++) {
         bctx.fillStyle = mapWalls[cz * MAP_W + cx] ? '#1b202a' : '#0e1218';
-        bctx.fillRect(cx * cw, cz * ch, cw - 0.5, ch - 0.5);
+        bctx.fillRect(cx * cw, py, cw - 0.5, ch - 0.5);
       }
     }
   }
@@ -410,10 +411,11 @@ function drawMinimap(g) {
   const fn = e.ba_frame(world, frameS.ptr, 128);
   const f = view(frameS.ptr, fn);
   const sx = minimap.width / (MAP_W * 2), sz = minimap.height / (MAP_H * 2);
+  const mapY = (z) => minimap.height - z * sz;
   const pulse = 0.65 + 0.35 * Math.sin(g[24] * 4);
   for (let i = 20; i + 3 < fn - 2; i += 4) {
     if (f[i + 3] < 0.5) continue;
-    const x = f[i] * sx, z = f[i + 1] * sz;
+    const x = f[i] * sx, z = mapY(f[i + 1]);
     if (f[i + 2] < 0.5) {
       mctx.fillStyle = `rgba(255, 168, 48, ${pulse.toFixed(2)})`;
       mctx.beginPath(); mctx.arc(x, z, 3.2, 0, Math.PI * 2); mctx.fill();
@@ -422,18 +424,18 @@ function drawMinimap(g) {
       mctx.fillRect(x - 2, z - 2, 4, 4);
     }
   }
-  const ex = f[fn - 2] * sx, ez = f[fn - 1] * sz;
+  const ex = f[fn - 2] * sx, ez = mapY(f[fn - 1]);
   mctx.strokeStyle = g[32] >= g[33] ? '#4eff88' : '#2c8c4c';
   mctx.lineWidth = 1.6;
   mctx.strokeRect(ex - 4, ez - 4, 8, 8);
   if (g[25] > 0.5 || g[43] > 0.45) {
     mctx.fillStyle = `rgba(230, 45, 35, ${(0.5 + 0.5 * Math.sin(g[24] * 9)).toFixed(2)})`;
-    mctx.beginPath(); mctx.arc(g[41] * sx, g[42] * sz, 3.2, 0, Math.PI * 2); mctx.fill();
+    mctx.beginPath(); mctx.arc(g[41] * sx, mapY(g[42]), 3.2, 0, Math.PI * 2); mctx.fill();
   }
-  const px = g[36] * sx, pz = g[38] * sz, yaw = g[39];
+  const px = g[36] * sx, pz = mapY(g[38]), yaw = g[39];
   mctx.save();
   mctx.translate(px, pz);
-  mctx.rotate(-yaw + Math.PI);
+  mctx.rotate(yaw);
   mctx.fillStyle = '#f2ece0';
   mctx.beginPath();
   mctx.moveTo(0, -4.5);
