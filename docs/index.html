@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>停电档案馆 Blackout Archive</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    font-family: "Noto Serif SC", "Songti SC", serif; color: #d8d2c4; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  #files { position: absolute; top: 18px; left: 22px; font-size: 20px; letter-spacing: .2em;
+    text-shadow: 0 0 8px #000; }
+  #batteryWrap { position: absolute; left: 22px; bottom: 22px; width: 180px; }
+  #batteryLabel { font-size: 12px; letter-spacing: .3em; opacity: .8; margin-bottom: 5px; }
+  #batteryBar { height: 6px; background: rgba(255,255,255,.14); }
+  #batteryFill { height: 100%; width: 100%; background: #c9a44c; transition: width .2s; }
+  #dot { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px;
+    border-radius: 50%; background: rgba(255,255,255,.55); }
+  #msg { position: absolute; left: 50%; top: 62%; transform: translateX(-50%);
+    font-size: 17px; letter-spacing: .25em; text-shadow: 0 0 10px #000; white-space: nowrap; }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; background: radial-gradient(ellipse at center, #0a0906 0%, #000 75%);
+    cursor: pointer; text-align: center; padding: 24px; }
+  #overlay h1 { font-size: 44px; letter-spacing: .35em; margin: 0 0 6px; font-weight: 600; color: #e6ddc8; }
+  #overlay .sub { letter-spacing: .5em; font-size: 13px; opacity: .55; margin-bottom: 34px; }
+  #overlay p { max-width: 560px; line-height: 2; font-size: 15px; opacity: .88; margin: 4px 0; }
+  #overlay .keys { margin-top: 26px; font-size: 13px; letter-spacing: .15em; opacity: .6; line-height: 2.1; }
+  #overlay .go { margin-top: 36px; font-size: 16px; letter-spacing: .4em; color: #c9a44c;
+    animation: pulse 2.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud" class="hidden">
+  <div id="files">档案 0 / 5</div>
+  <div id="batteryWrap"><div id="batteryLabel">手电</div><div id="batteryBar"><div id="batteryFill"></div></div></div>
+  <div id="dot"></div>
+  <div id="msg"></div>
+</div>
+<div id="overlay">
+  <h1>停电档案馆</h1>
+  <div class="sub">BLACKOUT ARCHIVE</div>
+  <p>凌晨两点，地下档案馆断电。你是夜班管理员，要找回散落在书架区的五份档案，带回出口。</p>
+  <p>书架之间有什么东西在走。它听得见跑步声，也看得见手电光——光越闪，它离你越近。</p>
+  <div class="keys">W A S D 移动 · 鼠标环视 · Shift 跑（有声）<br>F 开关手电 · R 重新开始</div>
+  <div class="go" id="go">点击进入</div>
+</div>
+<script type="module" src="host.js"></script>
+</body>
+</html>

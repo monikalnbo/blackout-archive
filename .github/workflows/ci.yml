@@ -1,0 +1,22 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLD
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lld
+      - name: Install Blood 0.0.24
+        run: |
+          gh release download v0.0.24 -R anomalyco/blood -p 'blood-0.0.24-linux-x86_64.tar.gz'
+          tar xzf blood-0.0.24-linux-x86_64.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build wasm
+        run: BLOOD="$PWD/blood" ./build.sh
+      - name: Headless gameplay test
+        run: node tools/test.mjs
+      - name: Host JS syntax
+        run: cp docs/host.js /tmp/host.mjs && node --check /tmp/host.mjs

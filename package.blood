@@ -1,0 +1,11 @@
+/// Blackout Archive: the whole game (maze, player, the thing in the stacks,
+/// battery, win/lose) as one freestanding wasm module. It imports nothing
+/// from the host. The page hands it input and copies out a frame.
+Package {
+    name: "blackout-archive"
+    src: "src"
+    entry: "ba.root"
+    caps: []
+    ffi: Ffi { symbols: ["ba_*"] }
+    toolchain: "0.0.24"
+}

@@ -1,0 +1,85 @@
+namespace ba
+
+// The whole surface the page sees. The game lives in one box; every call
+// borrows it. Input and frame layouts are documented in docs/host.js.
+
+@export("ba_new")
+pub fn ba_new() -> u64 { std.hot.box_new<World>(World.new(0)) }
+
+@export("ba_step")
+pub fn ba_step(h: u64, dt: f32, inp: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 99u32 }
+    defer { std.hot.box_put<World>(h, move w) }
+    if inp.len() < 8 { return 99u32 }
+    w.tick(dt, inp)
+}
+
+/// Static maze for the renderer: [width, height, wall_cx, wall_cz, ...].
+/// Returns floats written.
+@export("ba_map")
+pub fn ba_map(h: u64, mut out: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    defer { std.hot.box_put<World>(h, move w) }
+    if out.len() < 2 { return 0u32 }
+    out[0] = MAP_W.to_f32()
+    out[1] = MAP_H.to_f32()
+    let n: u64 = 2
+    let cz: i64 = 0
+    while cz < MAP_H {
+        let cx: i64 = 0
+        while cx < MAP_W {
+            if w.cells[(cz * MAP_W + cx).to_u64()] == 1 && n + 1 < out.len() {
+                out[n] = cx.to_f32()
+                out[n + 1] = cz.to_f32()
+                n += 2
+            }
+            cx += 1
+        }
+        cz += 1
+    }
+    n.to_u32()
+}
+
+/// Dynamic frame: 20-float header, then per pickup [x, z, kind, active],
+/// then exit [x, z]. Returns floats written.
+@export("ba_frame")
+pub fn ba_frame(h: u64, mut out: [f32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    defer { std.hot.box_put<World>(h, move w) }
+    let need = 22 + w.pickups.len() * 4
+    if out.len() < need { return 0u32 }
+    out[0] = w.px
+    out[1] = 1.62 + sinf(w.bob) * 0.045 * w.moving
+    out[2] = w.pz
+    out[3] = w.yaw
+    out[4] = w.pitch
+    out[5] = w.battery
+    out[6] = w.files.to_f32()
+    out[7] = w.total_files.to_f32()
+    out[8] = w.state.to_f32()
+    out[9] = w.flicker
+    out[10] = sqrtf(dist2(w.px, w.pz, w.mx, w.mz))
+    out[11] = w.mx
+    out[12] = w.mz
+    out[13] = w.mvx
+    out[14] = w.mvz
+    out[15] = w.time
+    out[16] = if w.torch { 1.0 } else { 0.0 }
+    out[17] = if w.alert { 1.0 } else { 0.0 }
+    out[18] = w.bob
+    out[19] = w.moving
+    let n: u64 = 20
+    let i: u64 = 0
+    while i < w.pickups.len() {
+        let p = w.pickups[i]
+        out[n] = p.x
+        out[n + 1] = p.z
+        out[n + 2] = p.kind.to_f32()
+        out[n + 3] = if p.active { 1.0 } else { 0.0 }
+        n += 4
+        i += 1
+    }
+    out[n] = w.exit_x
+    out[n + 1] = w.exit_z
+    (n + 2).to_u32()
+}

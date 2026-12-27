@@ -1,0 +1,45 @@
+namespace ba
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.2831853
+
+pub fn absf(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { minf(maxf(x, lo), hi) }
+
+pub fn sqrtf(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0 }
+    let g = if x > 1.0 { x } else { 1.0 }
+    let i: i64 = 0
+    while i < 24 {
+        g = 0.5 * (g + x / g)
+        i += 1
+    }
+    g
+}
+
+priv fn reduce(x: f32) -> f32 {
+    let r = x % TAU
+    if r > PI { r = r - TAU }
+    if r < -PI { r = r + TAU }
+    r
+}
+
+pub fn sinf(x: f32) -> f32 {
+    let r = reduce(x)
+    let r2 = r * r
+    r * (1.0 - r2 / 6.0 + r2 * r2 / 120.0 - r2 * r2 * r2 / 5040.0)
+}
+
+pub fn cosf(x: f32) -> f32 {
+    let r = reduce(x)
+    let r2 = r * r
+    1.0 - r2 / 2.0 + r2 * r2 / 24.0 - r2 * r2 * r2 / 720.0
+}
+
+pub fn dist2(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = ax - bx
+    let dz = az - bz
+    dx * dx + dz * dz
+}
