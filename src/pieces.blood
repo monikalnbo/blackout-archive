@@ -533,10 +533,10 @@ priv fn monster_flesh_sdf(w: V3) -> f32 {
     let p = v3(absf(w.x), w.y, w.z)
     let d = sdf_egg(p, v3(0.0, 1.90, 0.08), v3(0.22, 0.32, 0.15))
     d = sdf_join(d, sdf_egg(p, v3(0.0, 1.48, 0.03), v3(0.12, 0.24, 0.095)), 0.10)
-    d = sdf_join(d, sdf_egg(p, v3(0.0, 1.28, 0.0), v3(0.17, 0.12, 0.11)), 0.08)
+    d = sdf_join(d, sdf_egg(p, v3(0.0, 1.28, 0.0), v3(0.18, 0.14, 0.12)), 0.08)
     let rib_mask = clampf((p.y - 1.62) / 0.14, 0.0, 1.0) * clampf((2.16 - p.y) / 0.14, 0.0, 1.0)
     d = d - sinf(p.y * 58.0 - p.x * 12.0) * rib_mask * 0.009
-    d = sdf_join(d, sdf_cap(p, v3(0.03, 2.22, 0.10), v3(0.34, 2.24, 0.14), 0.045, 0.058), 0.055)
+    d = sdf_join(d, sdf_cap(p, v3(0.03, 2.22, 0.10), v3(0.34, 2.24, 0.14), 0.052, 0.068), 0.060)
     d = sdf_join(d, sdf_cap(p, v3(0.0, 2.20, 0.12), v3(0.0, 2.62, 0.30), 0.068, 0.052), 0.065)
     d = sdf_join(d, sdf_egg(p, v3(0.0, 2.76, 0.35), v3(0.145, 0.20, 0.175)), 0.05)
     d = sdf_join(d, sdf_cap(p, v3(0.0, 2.68, 0.36), v3(0.0, 2.52, 0.44), 0.088, 0.055), 0.035)
@@ -737,7 +737,9 @@ priv fn monster_torso(mut m: Mesh) {
 
 priv fn monster_uarm(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.08, -0.70, -0.04), 0.062, 0.044, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, 0.0, 0.0, 0.0, 0.066, 0.066, 0.066, mon_skin2(), opt_skin())
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.08, -0.70, 0.04), 0.064, 0.048, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, side * 0.08, -0.70, 0.04, 0.052, 0.052, 0.052, mon_skin2(), opt_skin())
 }
 
 // Long coarse forearm + simple claw hand.
@@ -746,19 +748,23 @@ priv fn monster_farm(mut m: Mesh, side: f32) {
     let wx = -side * 0.04
     let wy = -0.88
     let wz = 0.14
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(wx, wy, wz), 0.044, 0.032, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, 0.0, 0.0, 0.0, 0.048, 0.048, 0.048, mon_skin2(), opt_skin())
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(wx, wy, wz), 0.046, 0.034, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
     p.ellipsoid(mut m, wx, wy - 0.10, wz + 0.02, 0.050, 0.14, 0.045, mon_skin2(), opt_skin())
 }
 
 priv fn monster_thigh(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.03, -0.58, 0.0), 0.078, 0.052, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, 0.0, 0.0, 0.0, 0.082, 0.082, 0.082, mon_skin2(), opt_skin())
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(side * 0.03, -0.58, 0.0), 0.078, 0.054, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, side * 0.03, -0.58, 0.0, 0.056, 0.056, 0.056, mon_skin2(), opt_skin())
 }
 
 priv fn monster_shin(mut m: Mesh, side: f32) {
     let p = placer(0.0, 0.0, 0.0)
     let ax = -side * 0.015
-    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(ax, -0.60, 0.0), 0.050, 0.034, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
+    p.ellipsoid(mut m, 0.0, 0.0, 0.0, 0.054, 0.054, 0.054, mon_skin2(), opt_skin())
+    p.rod(mut m, v3(0.0, 0.0, 0.0), v3(ax, -0.60, 0.0), 0.052, 0.034, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
     p.ellipsoid(mut m, ax, -0.63, 0.08, 0.058, 0.040, 0.16, mon_skin2(), opt_skin())
 }
 
@@ -773,28 +779,28 @@ pub fn monster_parts(mut m: Mesh) -> Vec<Part> {
     monster_torso(mut m)
     parts.push(m.part_from(mark))
     mark = m.mark()
-    monster_uarm(mut m, 1.0)
-    parts.push(m.part_from(mark))
-    mark = m.mark()
-    monster_farm(mut m, 1.0)
-    parts.push(m.part_from(mark))
-    mark = m.mark()
     monster_uarm(mut m, -1.0)
     parts.push(m.part_from(mark))
     mark = m.mark()
     monster_farm(mut m, -1.0)
     parts.push(m.part_from(mark))
     mark = m.mark()
-    monster_thigh(mut m, 1.0)
+    monster_uarm(mut m, 1.0)
     parts.push(m.part_from(mark))
     mark = m.mark()
-    monster_shin(mut m, 1.0)
+    monster_farm(mut m, 1.0)
     parts.push(m.part_from(mark))
     mark = m.mark()
     monster_thigh(mut m, -1.0)
     parts.push(m.part_from(mark))
     mark = m.mark()
     monster_shin(mut m, -1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_thigh(mut m, 1.0)
+    parts.push(m.part_from(mark))
+    mark = m.mark()
+    monster_shin(mut m, 1.0)
     parts.push(m.part_from(mark))
     parts
 }

@@ -219,9 +219,10 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     let chop = if w.smash_cd > 0.0 { sinf((1.0 - w.smash_cd / 0.85) * PI) * 1.45 } else { 0.0 }
     let root = at3(w.mx, 0.0, w.mz).mul(M4.rot_y(std.f32.atan2(w.mvx, w.mvz)))
     let hips = root.mul(at3(sway * 0.4, bob_y, 0.0)).mul(M4.rot_z(sway * 0.5))
-    let torso = root.mul(at3(sway * 0.6, bob_y, 0.02))
+    let torso = root.mul(at3(sway * 0.6, 1.26 + bob_y, 0.0))
         .mul(M4.rot_x(0.08 + alert_f * 0.12 + chop * 0.22))
         .mul(M4.scale(v3(breathe, 1.0, breathe)))
+        .mul(at3(0.0, -1.26, 0.0))
     let uarm_l = torso.mul(at3(-0.34, 2.24, 0.14)).mul(M4.rot_x(swing - chop))
     let farm_l = uarm_l.mul(at3(-0.08, -0.70, 0.04)).mul(M4.rot_x(-0.45 + swing * 0.35 - chop * 0.3))
     let uarm_r = torso.mul(at3(0.34, 2.24, 0.14)).mul(M4.rot_x(-swing - chop))
