@@ -288,18 +288,45 @@ priv fn World.blocked(w: World, x: f32, z: f32, r: f32, jumping_over: bool) -> b
         i += 1
     }
     if !jumping_over {
+        let cr = r + 0.24
         let ci: u64 = 0
         while ci < w.scene.chairs.len() {
             let ch = w.scene.chairs[ci]
             if ch.intact && absf((ch.cx - pcx).to_f32()) <= 1.5 && absf((ch.cz - pcz).to_f32()) <= 1.5 {
-                let nx = clampf(x, ch.x - 0.34, ch.x + 0.34)
-                let nz = clampf(z, ch.z - 0.34, ch.z + 0.34)
-                if sq_dist(x, z, nx, nz) < r * r { return true }
+                if sq_dist(x, z, ch.x, ch.z) < cr * cr { return true }
             }
             ci += 1
         }
     }
     false
+}
+
+// Smooth movement along X/Z with slight corner-assist nudging so doorway
+// and shelf corners glide instead of snagging.
+priv fn World.move_x(mut w: World, dx: f32, r: f32, jumping_over: bool) {
+    let nx = w.px + dx
+    if !w.blocked(nx, w.pz, r, jumping_over) { w.px = nx; return }
+    let step = minf(absf(dx) * 1.3 + 0.015, 0.10)
+    if !w.blocked(nx, w.pz + 0.18, r, jumping_over) && !w.blocked(w.px, w.pz + step, r, jumping_over) {
+        w.pz = w.pz + step
+        if !w.blocked(nx, w.pz, r, jumping_over) { w.px = nx }
+    } else if !w.blocked(nx, w.pz - 0.18, r, jumping_over) && !w.blocked(w.px, w.pz - step, r, jumping_over) {
+        w.pz = w.pz - step
+        if !w.blocked(nx, w.pz, r, jumping_over) { w.px = nx }
+    }
+}
+
+priv fn World.move_z(mut w: World, dz: f32, r: f32, jumping_over: bool) {
+    let nz = w.pz + dz
+    if !w.blocked(w.px, nz, r, jumping_over) { w.pz = nz; return }
+    let step = minf(absf(dz) * 1.3 + 0.015, 0.10)
+    if !w.blocked(w.px + 0.18, nz, r, jumping_over) && !w.blocked(w.px + step, w.pz, r, jumping_over) {
+        w.px = w.px + step
+        if !w.blocked(w.px, nz, r, jumping_over) { w.pz = nz }
+    } else if !w.blocked(w.px - 0.18, nz, r, jumping_over) && !w.blocked(w.px - step, w.pz, r, jumping_over) {
+        w.px = w.px - step
+        if !w.blocked(w.px, nz, r, jumping_over) { w.pz = nz }
+    }
 }
 
 // Breadth-first path over floor cells from (sx,sz) to (tx,tz).
@@ -406,15 +433,11 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     w.moving = if mag > 0.1 { 1.0 } else { 0.0 }
     if mag > speed {
         let s = speed / mag
-        let nx = w.px + vx * s * dt
-        if !w.blocked(nx, w.pz, 0.22, jumping_over) { w.px = nx }
-        let nz = w.pz + vz * s * dt
-        if !w.blocked(w.px, nz, 0.22, jumping_over) { w.pz = nz }
+        w.move_x(vx * s * dt, 0.21, jumping_over)
+        w.move_z(vz * s * dt, 0.21, jumping_over)
     } else {
-        let nx = w.px + vx * dt
-        if !w.blocked(nx, w.pz, 0.22, jumping_over) { w.px = nx }
-        let nz = w.pz + vz * dt
-        if !w.blocked(w.px, nz, 0.22, jumping_over) { w.pz = nz }
+        w.move_x(vx * dt, 0.21, jumping_over)
+        w.move_z(vz * dt, 0.21, jumping_over)
     }
     if w.moving > 0.5 {
         w.bob = w.bob + dt * (if run { 11.0 } else { 8.0 })
