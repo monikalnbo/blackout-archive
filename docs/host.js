@@ -245,11 +245,13 @@ function ensureModelCapacity(draws) {
 }
 ensureModelCapacity(1);
 
-// Offscreen HDR scene target + depth, rebuilt on resize.
+// Offscreen HDR scene target + depth, rebuilt on resize / pace tier change.
+const DPR_LADDER = [1.25, 1.0, 0.85, 0.70, 0.55];
+let dprIdx = 0;
 let sceneTex = null, sceneDepth = null, postBind = null;
 const postSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 function resize() {
-  const dpr = Math.min(devicePixelRatio || 1, 1.25);
+  const dpr = Math.min(devicePixelRatio || 1, DPR_LADDER[dprIdx]);
   canvas.width = Math.max(1, Math.floor(innerWidth * dpr));
   canvas.height = Math.max(1, Math.floor(innerHeight * dpr));
   sceneTex?.destroy(); sceneDepth?.destroy();
@@ -446,6 +448,46 @@ function drawMinimap(g) {
   mctx.restore();
 }
 
+// Frustum AABB test (from hell-house): skips chunks behind camera or outside shadow cone.
+function seen(m, lo, hi) {
+  let out = 63;
+  for (let i = 0; i < 8 && out; i++) {
+    const x = i & 1 ? hi[0] : lo[0], y = i & 2 ? hi[1] : lo[1], z = i & 4 ? hi[2] : lo[2];
+    const X = m[0] * x + m[4] * y + m[8] * z + m[12];
+    const Y = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const Z = m[2] * x + m[6] * y + m[10] * z + m[14];
+    const W = m[3] * x + m[7] * y + m[11] * z + m[15];
+    out &= (X < -W) | (X > W) << 1 | (Y < -W) << 2 | (Y > W) << 3 | (Z < 0) << 4 | (Z > W) << 5;
+  }
+  return !out;
+}
+
+// GPU frame pacing: automatically scales DPR down if GPU work > 14.5 ms.
+const paceBusy = [];
+let paceFrames = 0, paceLate = 0, paceCalm = 0, paceWait = 20, paceIdleFrom = 0;
+function paceTick(gap, gpuStart) {
+  device.queue.onSubmittedWorkDone().then(() => {
+    const n = performance.now(), ms = n - Math.max(gpuStart, paceIdleFrom);
+    paceIdleFrom = n;
+    if (paceBusy.length < 90) paceBusy.push(ms);
+  }, () => {});
+  if (gap > 250) { paceWait = 20; return; }
+  if (paceWait > 0) { paceWait--; paceBusy.length = 0; return; }
+  paceFrames++;
+  if (gap > 22) paceLate++;
+  if (paceFrames < 45) return;
+  const ms = paceBusy.length > 10 ? paceBusy.slice().sort((a, b) => a - b)[Math.floor(paceBusy.length * 0.7)] : NaN;
+  const behind = paceLate / paceFrames;
+  paceBusy.length = 0; paceFrames = paceLate = 0;
+  if ((ms > 14.5 || behind > 0.5) && dprIdx < DPR_LADDER.length - 1) {
+    dprIdx++; paceCalm = 0; paceWait = 20; resize();
+  } else if (ms < 10.0 && behind < 0.1 && dprIdx > 0) {
+    if (++paceCalm >= 5) { dprIdx--; paceCalm = 0; paceWait = 20; resize(); }
+  } else {
+    paceCalm = 0;
+  }
+}
+
 // ---- main loop ------------------------------------------------------------------
 const uniData = new Float32Array(160);
 const postData = new Float32Array(4);
@@ -455,7 +497,8 @@ function frame(now) {
   try { frameInner(now); } catch (err) { document.body.dataset.frameerr = String(err && err.stack || err); }
 }
 function frameInner(now) {
-  const dt = Math.min((now - last) / 1000, 0.05);
+  const gap = now - last;
+  const dt = Math.min(gap / 1000, 0.05);
   last = now;
   const aspect = canvas.width / canvas.height;
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
@@ -494,12 +537,15 @@ function frameInner(now) {
 
   streamNextChunk(); // Incrementally stream 1 static chunk per frame.
   const pz = g[38];
+  const viewProj = g.subarray(0, 16);
+  const shadowVP = g.subarray(48, 64);
   const enc = device.createCommandEncoder();
-  const drawAll = (pass, modelBind, cullZ) => {
-    // Draw visible static chunks within fog/shadow range of player Z.
+  const drawAll = (pass, modelBind, cullZ, frustum) => {
+    // Draw visible static chunks within fog/shadow range AND inside frustum.
     pass.setBindGroup(1, modelBind, [0]);
     for (const ch of chunks) {
       if (pz + cullZ < ch.z0 || pz - cullZ > ch.z1) continue;
+      if (!seen(frustum, [-1, -0.5, ch.z0], [47, 3.6, ch.z1])) continue;
       pass.setVertexBuffer(0, ch.buf);
       pass.draw(ch.verts, 1, 0, 0);
     }
@@ -519,7 +565,7 @@ function frameInner(now) {
       depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
   shadowPass.setPipeline(shadowPipe);
   shadowPass.setBindGroup(0, shadowBind);
-  drawAll(shadowPass, shadowModelBind, 13);
+  drawAll(shadowPass, shadowModelBind, 13, shadowVP);
   shadowPass.end();
   // 2. HDR scene.
   const scenePass = enc.beginRenderPass({
@@ -529,7 +575,7 @@ function frameInner(now) {
       depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
   scenePass.setPipeline(scenePipe);
   scenePass.setBindGroup(0, sceneBind);
-  drawAll(scenePass, sceneModelBind, 15);
+  drawAll(scenePass, sceneModelBind, 15, viewProj);
   scenePass.end();
   // 3. Post to canvas.
   const postPass = enc.beginRenderPass({
@@ -539,7 +585,9 @@ function frameInner(now) {
   postPass.setBindGroup(0, postBind);
   postPass.draw(3);
   postPass.end();
+  const gpuStart = performance.now();
   device.queue.submit([enc.finish()]);
+  paceTick(gap, gpuStart);
 
   updateHud(g);
   drawMinimap(g);

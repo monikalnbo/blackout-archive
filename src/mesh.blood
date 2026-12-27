@@ -136,6 +136,12 @@ pub fn Mesh.uv_quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, u0: f32, v0: f32, u
     mesh_vert_uv(mut m, d, n, col, o, u0, v0)
 }
 
+pub fn Mesh.tri_n3(mut m: Mesh, a: V3, b: V3, c: V3, na: V3, nb: V3, nc: V3, col: Col, o: Opt) {
+    mesh_vert(mut m, a, na, col, o)
+    mesh_vert(mut m, b, nb, col, o)
+    mesh_vert(mut m, c, nc, col, o)
+}
+
 priv fn mesh_tri_n(mut m: Mesh, a: V3, b: V3, c: V3, col: Col, o: Opt, n: V3) {
     mesh_vert(mut m, a, n, col, o)
     mesh_vert(mut m, b, n, col, o)

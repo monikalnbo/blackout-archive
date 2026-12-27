@@ -87,14 +87,12 @@ fn torch_shadow(sp: vec4<f32>) -> f32 {
   if (edge <= 0.0) { return 1.0; }
   let texel = 1.0 / 1024.0;
   let depth = ndc.z - 0.005; // bias against acne
-  var sum = 0.0;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      sum += textureSampleCompareLevel(shadow_tex, shadow_samp,
-               uv + vec2<f32>(f32(dx), f32(dy)) * texel, depth);
-    }
-  }
-  return mix(1.0, sum / 9.0, edge);
+  var sum = textureSampleCompareLevel(shadow_tex, shadow_samp, uv, depth);
+  sum += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + vec2<f32>(-texel, -texel), depth);
+  sum += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + vec2<f32>( texel, -texel), depth);
+  sum += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + vec2<f32>(-texel,  texel), depth);
+  sum += textureSampleCompareLevel(shadow_tex, shadow_samp, uv + vec2<f32>( texel,  texel), depth);
+  return mix(1.0, sum * 0.2, edge);
 }
 
 @fragment

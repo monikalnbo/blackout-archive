@@ -82,32 +82,17 @@ priv fn opt_cloth_open() -> Opt { Opt { mat: MAT_CLOTH, open_back: true, ..Opt {
 // richer and grittier.
 pub fn piece_shelf_face(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
     let p = placer(x, z, yaw)
-    let si: i64 = 0
-    while si < 2 {
-        let s = if si == 0 { -1.0 } else { 1.0 }
-        p.box(mut m, s * 0.94, 1.55, 0.86, 0.10, 3.1, 0.26, col_shelf_wood(), opt_wood_open())
-        si += 1
-    }
-    p.box(mut m, 0.0, 3.08, 0.86, 2.0, 0.12, 0.30, col_shelf_wood(), opt_wood_open())
-    p.box(mut m, 0.0, 3.18, 0.88, 2.08, 0.08, 0.36, col_shelf_dark(), opt_wood_open())
-    p.box(mut m, 0.0, 3.25, 0.86, 2.0, 0.07, 0.30, col_shelf_wood(), opt_wood_open())
+    // Minimal 3-box shelf carcass (cornice, plinth, frame) + 1 textured book-bay quad.
+    p.box(mut m, 0.0, 3.16, 0.87, 2.04, 0.18, 0.34, col_shelf_dark(), opt_wood_open())
     p.box(mut m, 0.0, 0.09, 0.88, 2.0, 0.18, 0.32, col_shelf_dark(), opt_wood_open())
-    p.box(mut m, 0.0, 1.55, 0.74, 1.84, 3.0, 0.04, col_shelf_dark(), opt_wood_open())
-    let li: i64 = 0
-    while li < 4 {
-        let base_y = if li == 0 { 0.20 } else if li == 1 { 0.90 } else if li == 2 { 1.60 } else { 2.30 }
-        p.box(mut m, 0.0, base_y, 0.87, 1.84, 0.05, 0.26, col_shelf_wood(), opt_wood_open())
-        li += 1
-    }
-    // Single textured book-bay quad spanning the 4 shelf levels (z=0.92).
-    // Random horizontal offset per bay via seed keeps every shelf unique.
+    p.box(mut m, 0.0, 1.62, 0.82, 1.98, 2.90, 0.16, col_shelf_wood(), opt_wood_open())
     let uoff = hashf(seed, 1.0, 7.0)
     p.uv_quad(
         mut m,
-        v3(-0.89, 0.22, 0.92),
-        v3(0.89, 0.22, 0.92),
-        v3(0.89, 2.98, 0.92),
-        v3(-0.89, 2.98, 0.92),
+        v3(-0.89, 0.22, 0.91),
+        v3(0.89, 0.22, 0.91),
+        v3(0.89, 2.98, 0.91),
+        v3(-0.89, 2.98, 0.91),
         uoff, 0.0, uoff + 1.0, 1.0,
         col(0.88, 0.85, 0.80),
         Opt { mat: MAT_BOOKS, ..Opt {} }
@@ -521,24 +506,230 @@ priv fn monster_hips(mut m: Mesh) {
     p.cyl(mut m, 0.0, 1.02, -0.02, 0.24, 0.50, mon_rag(), Opt { mat: MAT_CLOTH, r_top: 0.18, seg: 10, open: true, ..Opt {} })
 }
 
+priv fn sdf_cap(p: V3, a: V3, b: V3, ra: f32, rb: f32) -> f32 {
+    let pa = p.sub(a)
+    let ba = b.sub(a)
+    let d2 = ba.dot(ba)
+    let t = clampf(if d2 > 0.00001 { pa.dot(ba) / d2 } else { 0.0 }, 0.0, 1.0)
+    V3.len(pa.sub(ba.mul(t))) - (ra + (rb - ra) * t)
+}
+
+priv fn sdf_egg(p: V3, c: V3, r: V3) -> f32 {
+    let q = p.sub(c)
+    let k0 = V3.len(v3(q.x / r.x, q.y / r.y, q.z / r.z))
+    let k1 = V3.len(v3(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)))
+    if k1 < 0.0001 { -minf(r.x, minf(r.y, r.z)) } else { k0 * (k0 - 1.0) / k1 }
+}
+
+priv fn sdf_join(a: f32, b: f32, k: f32) -> f32 {
+    let t = maxf(k - absf(a - b), 0.0) / k
+    minf(a, b) - t * t * k * 0.25
+}
+
+priv fn sdf_cut(a: f32, b: f32, k: f32) -> f32 { -sdf_join(-a, b, k) }
+
+// Continuous organic SDF for monster torso + crooked neck + gaunt skull.
+priv fn monster_flesh_sdf(w: V3) -> f32 {
+    let p = v3(absf(w.x), w.y, w.z)
+    let d = sdf_egg(p, v3(0.0, 1.90, 0.08), v3(0.22, 0.32, 0.15))
+    d = sdf_join(d, sdf_egg(p, v3(0.0, 1.48, 0.03), v3(0.12, 0.24, 0.095)), 0.10)
+    d = sdf_join(d, sdf_egg(p, v3(0.0, 1.28, 0.0), v3(0.17, 0.12, 0.11)), 0.08)
+    let rib_mask = clampf((p.y - 1.62) / 0.14, 0.0, 1.0) * clampf((2.16 - p.y) / 0.14, 0.0, 1.0)
+    d = d - sinf(p.y * 58.0 - p.x * 12.0) * rib_mask * 0.009
+    d = sdf_join(d, sdf_cap(p, v3(0.03, 2.22, 0.10), v3(0.34, 2.24, 0.14), 0.045, 0.058), 0.055)
+    d = sdf_join(d, sdf_cap(p, v3(0.0, 2.20, 0.12), v3(0.0, 2.62, 0.30), 0.068, 0.052), 0.065)
+    d = sdf_join(d, sdf_egg(p, v3(0.0, 2.76, 0.35), v3(0.145, 0.20, 0.175)), 0.05)
+    d = sdf_join(d, sdf_cap(p, v3(0.0, 2.68, 0.36), v3(0.0, 2.52, 0.44), 0.088, 0.055), 0.035)
+    d = sdf_cut(d, sdf_egg(p, v3(0.062, 2.77, 0.49), v3(0.036, 0.038, 0.035)), 0.02)
+    d
+}
+
+priv fn monster_flesh_norm(p: V3) -> V3 {
+    let e: f32 = 0.015
+    let dx = monster_flesh_sdf(v3(p.x + e, p.y, p.z)) - monster_flesh_sdf(v3(p.x - e, p.y, p.z))
+    let dy = monster_flesh_sdf(v3(p.x, p.y + e, p.z)) - monster_flesh_sdf(v3(p.x, p.y - e, p.z))
+    let dz = monster_flesh_sdf(v3(p.x, p.y, p.z + e)) - monster_flesh_sdf(v3(p.x, p.y, p.z - e))
+    v3(dx, dy, dz).norm()
+}
+
+priv fn emit_sdf_quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, na: V3, nb: V3, nc: V3, nd: V3, col: Col, o: Opt) {
+    m.tri_n3(a, b, c, na, nb, nc, col, o)
+    m.tri_n3(a, c, d, na, nc, nd, col, o)
+}
+
 priv fn monster_torso(mut m: Mesh) {
+    // Surface-nets mesher over a 16x28x14 grid for a continuous organic torso+head.
+    let nx: i64 = 16
+    let ny: i64 = 28
+    let nz: i64 = 14
+    let x0: f32 = -0.45
+    let y0: f32 = 1.24
+    let z0: f32 = -0.18
+    let sx: f32 = 0.90 / (nx - 1).to_f32()
+    let sy: f32 = 1.82 / (ny - 1).to_f32()
+    let sz: f32 = 0.80 / (nz - 1).to_f32()
+
+    let vals: Vec<f32> = Vec.with_capacity<f32>((nx * ny * nz).to_u64())
+    let iz: i64 = 0
+    while iz < nz {
+        let iy: i64 = 0
+        while iy < ny {
+            let ix: i64 = 0
+            while ix < nx {
+                vals.push(monster_flesh_sdf(v3(x0 + ix.to_f32() * sx, y0 + iy.to_f32() * sy, z0 + iz.to_f32() * sz)))
+                ix += 1
+            }
+            iy += 1
+        }
+        iz += 1
+    }
+
+    let cx_n = nx - 1
+    let cy_n = ny - 1
+    let cz_n = nz - 1
+    let c_tot = (cx_n * cy_n * cz_n).to_u64()
+    let c_has: Vec<bool> = Vec.with_capacity<bool>(c_tot)
+    let c_pos: Vec<V3> = Vec.with_capacity<V3>(c_tot)
+    let c_nrm: Vec<V3> = Vec.with_capacity<V3>(c_tot)
+
+    let stride_y = nx
+    let stride_z = nx * ny
+    let cz: i64 = 0
+    while cz < cz_n {
+        let cy: i64 = 0
+        while cy < cy_n {
+            let cx: i64 = 0
+            while cx < cx_n {
+                let base = cz * stride_z + cy * stride_y + cx
+                let v0 = vals[base.to_u64()]
+                let v1 = vals[(base + 1).to_u64()]
+                let v2 = vals[(base + stride_y).to_u64()]
+                let v3v = vals[(base + stride_y + 1).to_u64()]
+                let v4 = vals[(base + stride_z).to_u64()]
+                let v5 = vals[(base + stride_z + 1).to_u64()]
+                let v6 = vals[(base + stride_z + stride_y).to_u64()]
+                let v7 = vals[(base + stride_z + stride_y + 1).to_u64()]
+                let has_neg = v0 < 0.0 || v1 < 0.0 || v2 < 0.0 || v3v < 0.0 || v4 < 0.0 || v5 < 0.0 || v6 < 0.0 || v7 < 0.0
+                let has_pos = v0 >= 0.0 || v1 >= 0.0 || v2 >= 0.0 || v3v >= 0.0 || v4 >= 0.0 || v5 >= 0.0 || v6 >= 0.0 || v7 >= 0.0
+                if has_neg && has_pos {
+                    let px = x0 + (cx.to_f32() + 0.5) * sx
+                    let py = y0 + (cy.to_f32() + 0.5) * sy
+                    let pz = z0 + (cz.to_f32() + 0.5) * sz
+                    let pos = v3(px, py, pz)
+                    let nrm = monster_flesh_norm(pos)
+                    let d = monster_flesh_sdf(pos)
+                    let snapped = pos.sub(nrm.mul(clampf(d, -0.05, 0.05)))
+                    c_has.push(true)
+                    c_pos.push(snapped)
+                    c_nrm.push(nrm)
+                } else {
+                    c_has.push(false)
+                    c_pos.push(v3(0.0, 0.0, 0.0))
+                    c_nrm.push(v3(0.0, 1.0, 0.0))
+                }
+                cx += 1
+            }
+            cy += 1
+        }
+        cz += 1
+    }
+
+    let c_sy = cx_n
+    let c_sz = cx_n * cy_n
+    let col_s = mon_skin2()
+    let opt_s = opt_skin()
+
+    // Connect interior crossing edges (X, Y, Z) into quads.
+    cz = 1
+    while cz < cz_n {
+        let cy: i64 = 1
+        while cy < cy_n {
+            let cx: i64 = 0
+            while cx < cx_n {
+                let va = vals[(cz * stride_z + cy * stride_y + cx).to_u64()]
+                let vb = vals[(cz * stride_z + cy * stride_y + cx + 1).to_u64()]
+                if (va < 0.0) != (vb < 0.0) {
+                    let i0 = ((cz - 1) * c_sz + (cy - 1) * c_sy + cx).to_u64()
+                    let i1 = ((cz - 1) * c_sz + cy * c_sy + cx).to_u64()
+                    let i2 = (cz * c_sz + cy * c_sy + cx).to_u64()
+                    let i3 = (cz * c_sz + (cy - 1) * c_sy + cx).to_u64()
+                    if c_has[i0] && c_has[i1] && c_has[i2] && c_has[i3] {
+                        if va < 0.0 {
+                            emit_sdf_quad(mut m, c_pos[i0], c_pos[i1], c_pos[i2], c_pos[i3], c_nrm[i0], c_nrm[i1], c_nrm[i2], c_nrm[i3], col_s, opt_s)
+                        } else {
+                            emit_sdf_quad(mut m, c_pos[i0], c_pos[i3], c_pos[i2], c_pos[i1], c_nrm[i0], c_nrm[i3], c_nrm[i2], c_nrm[i1], col_s, opt_s)
+                        }
+                    }
+                }
+                cx += 1
+            }
+            cy += 1
+        }
+        cz += 1
+    }
+
+    cz = 1
+    while cz < cz_n {
+        let cy: i64 = 0
+        while cy < cy_n {
+            let cx: i64 = 1
+            while cx < cx_n {
+                let va = vals[(cz * stride_z + cy * stride_y + cx).to_u64()]
+                let vb = vals[(cz * stride_z + (cy + 1) * stride_y + cx).to_u64()]
+                if (va < 0.0) != (vb < 0.0) {
+                    let i0 = ((cz - 1) * c_sz + cy * c_sy + cx - 1).to_u64()
+                    let i1 = (cz * c_sz + cy * c_sy + cx - 1).to_u64()
+                    let i2 = (cz * c_sz + cy * c_sy + cx).to_u64()
+                    let i3 = ((cz - 1) * c_sz + cy * c_sy + cx).to_u64()
+                    if c_has[i0] && c_has[i1] && c_has[i2] && c_has[i3] {
+                        if va < 0.0 {
+                            emit_sdf_quad(mut m, c_pos[i0], c_pos[i1], c_pos[i2], c_pos[i3], c_nrm[i0], c_nrm[i1], c_nrm[i2], c_nrm[i3], col_s, opt_s)
+                        } else {
+                            emit_sdf_quad(mut m, c_pos[i0], c_pos[i3], c_pos[i2], c_pos[i1], c_nrm[i0], c_nrm[i3], c_nrm[i2], c_nrm[i1], col_s, opt_s)
+                        }
+                    }
+                }
+                cx += 1
+            }
+            cy += 1
+        }
+        cz += 1
+    }
+
+    cz = 0
+    while cz < cz_n {
+        let cy: i64 = 1
+        while cy < cy_n {
+            let cx: i64 = 1
+            while cx < cx_n {
+                let va = vals[(cz * stride_z + cy * stride_y + cx).to_u64()]
+                let vb = vals[((cz + 1) * stride_z + cy * stride_y + cx).to_u64()]
+                if (va < 0.0) != (vb < 0.0) {
+                    let i0 = (cz * c_sz + (cy - 1) * c_sy + cx - 1).to_u64()
+                    let i1 = (cz * c_sz + (cy - 1) * c_sy + cx).to_u64()
+                    let i2 = (cz * c_sz + cy * c_sy + cx).to_u64()
+                    let i3 = (cz * c_sz + cy * c_sy + cx - 1).to_u64()
+                    if c_has[i0] && c_has[i1] && c_has[i2] && c_has[i3] {
+                        if va < 0.0 {
+                            emit_sdf_quad(mut m, c_pos[i0], c_pos[i1], c_pos[i2], c_pos[i3], c_nrm[i0], c_nrm[i1], c_nrm[i2], c_nrm[i3], col_s, opt_s)
+                        } else {
+                            emit_sdf_quad(mut m, c_pos[i0], c_pos[i3], c_pos[i2], c_pos[i1], c_nrm[i0], c_nrm[i3], c_nrm[i2], c_nrm[i1], col_s, opt_s)
+                        }
+                    }
+                }
+                cx += 1
+            }
+            cy += 1
+        }
+        cz += 1
+    }
+
+    // Dim ember eyes inside the sunken sockets.
     let p = placer(0.0, 0.0, 0.0)
-    // Coarse hunched torso with rough skin texture.
-    p.lathe(mut m, 0.0, 1.26, 0.05,
-        [0.15, 0.0, 0.13, 0.22, 0.17, 0.45, 0.27, 0.76, 0.29, 0.95, 0.22, 1.08, 0.10, 1.16],
-        mon_skin(), Opt { mat: MAT_SKIN, seg: 12, sx: 1.15, sz: 0.75, pitch: 0.22, ..Opt {} })
-    // Shoulders, crooked neck, coarse gaunt head, dim ember eyes.
-    p.rod(mut m, v3(-0.34, 2.24, 0.14), v3(0.34, 2.24, 0.14), 0.065, 0.065, mon_skin2(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-    p.rod(mut m, v3(0.0, 2.32, 0.14), v3(0.0, 2.62, 0.30), 0.070, 0.056, mon_skin(), Opt { mat: MAT_SKIN, seg: 8, ..Opt {} })
-    let hy = 2.74
-    let hz = 0.35
-    p.ellipsoid(mut m, 0.0, hy + 0.04, hz, 0.14, 0.21, 0.18, mon_skin2(), Opt { mat: MAT_SKIN, pitch: 0.25, ..Opt {} })
-    p.box(mut m, 0.0, hy - 0.18, hz + 0.09, 0.14, 0.08, 0.22, mon_skin(), Opt { mat: MAT_SKIN, pitch: 0.38, ..Opt {} })
     let ei: i64 = 0
     while ei < 2 {
         let s = if ei == 0 { -1.0 } else { 1.0 }
-        p.ellipsoid(mut m, s * 0.060, hy + 0.03, hz + 0.135, 0.030, 0.032, 0.020, col(0.01, 0.01, 0.01), opt_plain())
-        p.ellipsoid(mut m, s * 0.060, hy + 0.03, hz + 0.148, 0.014, 0.014, 0.014,
+        p.ellipsoid(mut m, s * 0.060, 2.77, 0.485, 0.015, 0.015, 0.015,
             col(0.75, 0.22, 0.15), Opt { mat: MAT_PLAIN, em: 0.9, ..Opt {} })
         ei += 1
     }
