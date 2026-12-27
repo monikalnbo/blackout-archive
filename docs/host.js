@@ -31,6 +31,10 @@ const batteryFill = document.getElementById('batteryFill');
 const msgEl = document.getElementById('msg');
 const canvas = document.getElementById('game');
 const shot = new URLSearchParams(location.search).has('shot');
+if (shot) {
+  overlay.classList.add('hidden');
+  hud.classList.remove('hidden');
+}
 
 if (!navigator.gpu) {
   go.textContent = '此浏览器不支持 WebGPU，请用最新版 Chrome / Edge 打开';
@@ -60,13 +64,14 @@ const meshFloats = e.ba_mesh_len(world);
 const meshS = scratch(meshFloats);
 e.ba_mesh(world, meshS.ptr, meshFloats);
 const meshData = view(meshS.ptr, meshFloats).slice(); // copy out of wasm
-const meshVerts = Math.floor(meshFloats / 11);
+const meshVerts = Math.floor(meshFloats / 13);
 
 // ---- WebGPU setup -------------------------------------------------------------
 const adapter = await navigator.gpu.requestAdapter();
 const device = await adapter.requestDevice();
 device.addEventListener('uncapturederror', (ev) => {
   document.body.dataset.gpuerr = ev.error.message;
+  if (shot) msgEl.textContent = 'GPU: ' + ev.error.message;
   console.error(ev.error.message);
 });
 const ctx = canvas.getContext('webgpu');
@@ -89,12 +94,13 @@ let modelCap = 1024, modelBuf = null, shadowModelBind = null, sceneModelBind = n
 const modelStaging = () => new Float32Array(modelCap * (MODEL_STRIDE / 4));
 let modelData = modelStaging();
 
-const vertexLayout = [{ arrayStride: 44, attributes: [
+const vertexLayout = [{ arrayStride: 52, attributes: [
   { shaderLocation: 0, offset: 0, format: 'float32x3' },
   { shaderLocation: 1, offset: 12, format: 'float32x3' },
   { shaderLocation: 2, offset: 24, format: 'float32x3' },
   { shaderLocation: 3, offset: 36, format: 'float32' },
-  { shaderLocation: 4, offset: 40, format: 'float32' }] }];
+  { shaderLocation: 4, offset: 40, format: 'float32' },
+  { shaderLocation: 5, offset: 44, format: 'float32x2' }] }];
 
 // Dynamic offsets need an explicit layout; 'auto' layouts never have them.
 const uniLayout = device.createBindGroupLayout({ entries: [
@@ -106,7 +112,11 @@ const sceneUniLayout = device.createBindGroupLayout({ entries: [
   { binding: 1, visibility: GPUShaderStage.FRAGMENT,
     texture: { sampleType: 'depth' } },
   { binding: 2, visibility: GPUShaderStage.FRAGMENT,
-    sampler: { type: 'comparison' } }] });
+    sampler: { type: 'comparison' } },
+  { binding: 3, visibility: GPUShaderStage.FRAGMENT,
+    texture: { viewDimension: '2d-array' } },
+  { binding: 4, visibility: GPUShaderStage.FRAGMENT,
+    sampler: {} }] });
 const modelLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
     buffer: { type: 'uniform', hasDynamicOffset: true } }] });
@@ -135,6 +145,29 @@ const postPipe = device.createRenderPipeline({
   primitive: { topology: 'triangle-list' },
 });
 
+// ---- Blood-generated 2D texture array (256x256 RGBA8 x 8 layers) ----------
+let texArr = null, texSampler = null;
+try {
+  const texSize = e.ba_tex_size(), texLayers = e.ba_tex_layers(), texLen = e.ba_tex_len();
+  const texScratch = e.blood_alloc(texLen, 4) >>> 0;
+  texArr = device.createTexture({
+    size: [texSize, texSize, texLayers], format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  for (let layer = 0; layer < texLayers; layer++) {
+    e.ba_tex(layer, texScratch, texLen);
+    const px = new Uint8Array(e.memory.buffer, texScratch, texLen);
+    device.queue.writeTexture(
+      { texture: texArr, origin: [0, 0, layer] }, px,
+      { bytesPerRow: texSize * 4 }, [texSize, texSize, 1]);
+  }
+  texSampler = device.createSampler({
+    magFilter: 'linear', minFilter: 'linear',
+    addressModeU: 'repeat', addressModeV: 'repeat' });
+} catch (err) {
+  msgEl.textContent = 'TEX ERR: ' + err;
+  throw err;
+}
+
 // Torch shadow map: fixed 1024, independent of canvas size.
 const shadowTex = device.createTexture({
   size: [1024, 1024], format: 'depth32float',
@@ -147,7 +180,9 @@ const sceneBind = device.createBindGroup({
   entries: [
     { binding: 0, resource: { buffer: uniBuf } },
     { binding: 1, resource: shadowTex.createView() },
-    { binding: 2, resource: device.createSampler({ compare: 'less' }) }] });
+    { binding: 2, resource: device.createSampler({ compare: 'less' }) },
+    { binding: 3, resource: texArr.createView({ dimension: '2d-array' }) },
+    { binding: 4, resource: texSampler }] });
 
 function ensureModelCapacity(draws) {
   if (modelBuf && draws <= modelCap) return;
@@ -289,7 +324,7 @@ function updateHud(g) {
     batteryFill.style.width = battery + '%';
     batteryFill.style.background = battery < 25 ? '#b03a2e' : '#c9a44c';
   }
-  const msg = MSG[g[35] | 0] ?? '';
+  const msg = document.body.dataset.gpuerr || document.body.dataset.shadererr || MSG[g[35] | 0] || '';
   if (msg !== hudMsg) { hudMsg = msg; msgEl.textContent = msg; }
 }
 
@@ -392,13 +427,13 @@ function frameInner(now) {
 for (const [nm, mod] of [['scene', sceneModule], ['post', postModule]]) {
   mod.getCompilationInfo().then((info) => {
     const errs = info.messages.filter((m) => m.type === 'error');
-    if (errs.length) document.body.dataset.shadererr = nm + ': ' + errs.map((m) => m.message + ' @' + m.lineNum).join(' | ');
+    if (errs.length) {
+      const s = nm + ': ' + errs.map((m) => m.message + ' @' + m.lineNum).join(' | ');
+      document.body.dataset.shadererr = s;
+      console.error('SHADER:', s);
+    }
   });
 }
 requestAnimationFrame(frame);
 
-if (shot) { // skip the overlay (headless screenshot / smoke check)
-  overlay.classList.add('hidden');
-  hud.classList.remove('hidden');
-  playing = true;
-}
+if (shot) playing = true;

@@ -21,6 +21,8 @@ struct Uni {
 @group(0) @binding(0) var<uniform> u: Uni;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_samp: sampler_comparison;
+@group(0) @binding(3) var tex_arr: texture_2d_array<f32>;
+@group(0) @binding(4) var tex_samp: sampler;
 
 // Per-draw model matrix, bound with a dynamic offset (256-byte stride).
 struct Model {
@@ -40,12 +42,13 @@ struct VSOut {
   @location(5) mat: f32,
   @location(6) shadow_pos: vec4<f32>,
   @location(7) glow: f32,
+  @location(8) uv: vec2<f32>,
 };
 
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
       @location(2) color: vec3<f32>, @location(3) emissive: f32,
-      @location(4) mat: f32) -> VSOut {
+      @location(4) mat: f32, @location(5) uv: vec2<f32>) -> VSOut {
   var out: VSOut;
   let world = (m.model * vec4<f32>(pos, 1.0)).xyz;
   out.world = world;
@@ -54,6 +57,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
   out.emissive = emissive;
   out.mat = mat;
   out.glow = m.glow;
+  out.uv = uv;
   out.clip = u.view_proj * vec4<f32>(world, 1.0);
   out.ndc = out.clip.xy / out.clip.w;
   out.shadow_pos = u.shadow_vp * vec4<f32>(world, 1.0);
@@ -98,48 +102,55 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   let to_frag = in.world - u.cam.xyz;
   let dist = length(to_frag);
   let dir = to_frag / max(dist, 0.001);
-  let n = normalize(in.normal);
+  let n_len2 = dot(in.normal, in.normal);
+  let n = select(vec3<f32>(0.0, 1.0, 0.0), in.normal * inverseSqrt(n_len2), n_len2 > 1e-8);
 
-  // Procedural materials (ids from Blood): grain / tile / paper / cloth.
+  // Sample Blood-synthesized 2D texture array by material id.
+  // Layers: 0 wood, 1 books, 2 tile, 3 plaster, 4 metal, 5 paper, 6 skin, 7 wall.
   var base = in.color;
-  let grain = hash(floor(in.world.xz * 24.0) + floor(in.world.yy * 24.0));
-  if (in.mat > 0.5 && in.mat < 1.5) {          // wood grain
-    base *= 0.84 + 0.28 * fract(sin((in.world.x + in.world.z) * 22.0 + in.world.y * 3.0) * 0.5 + 0.5);
-    base *= 0.93 + grain * 0.14;
-  } else if (in.mat > 1.5 && in.mat < 2.5) {   // brushed metal
-    base *= 0.92 + grain * 0.16;
-  } else if (in.mat > 2.5 && in.mat < 3.5) {   // paper fibre
-    base *= 0.92 + grain * 0.14;
-  } else if (in.mat > 3.5 && in.mat < 4.5) {   // floor tile wear
-    base *= 0.82 + hash(floor(in.world.xz * 6.0)) * 0.34;
-  } else if (in.mat > 4.5 && in.mat < 5.5) {   // book cloth weave
-    base *= 0.90 + 0.10 * sin(in.world.y * 160.0) * sin((in.world.x + in.world.z) * 160.0);
-  } else if (in.mat > 5.5) {                   // plaster / stone
-    base *= 0.86 + hash(floor(in.world.xz * 9.0) + floor(in.world.yy * 9.0)) * 0.28;
+  var layer: i32 = -1;
+  var spec_pow: f32 = 0.0;
+  if (in.mat > 0.5 && in.mat < 1.5) { layer = 0; }
+  else if (in.mat > 1.5 && in.mat < 2.5) { layer = 4; spec_pow = 0.28; }
+  else if (in.mat > 2.5 && in.mat < 3.5) { layer = 5; }
+  else if (in.mat > 3.5 && in.mat < 4.5) { layer = 2; spec_pow = 0.16; }
+  else if (in.mat > 4.5 && in.mat < 5.5) { layer = 0; }
+  else if (in.mat > 5.5 && in.mat < 6.5) { layer = 3; }
+  else if (in.mat > 6.5 && in.mat < 7.5) { layer = 7; }
+  else if (in.mat > 7.5 && in.mat < 8.5) { layer = 1; }
+  else if (in.mat > 8.5) { layer = 6; spec_pow = 0.22; }
+  if (layer >= 0) {
+    let texel = textureSampleLevel(tex_arr, tex_samp, in.uv, layer, 0.0).rgb;
+    base *= texel;
   }
 
-  // Hemisphere ambient: cool from above, warm bounce from the floor.
-  let hemi = mix(vec3<f32>(0.020, 0.017, 0.014), vec3<f32>(0.048, 0.054, 0.072),
+  // Oppressive basement ambient: near-pitch darkness away from light.
+  let hemi = mix(vec3<f32>(0.004, 0.004, 0.005), vec3<f32>(0.011, 0.013, 0.018),
                  n.y * 0.5 + 0.5);
   var light = hemi;
 
-  // Emergency flash: a dying fluorescent circuit somewhere overhead.
-  light += vec3<f32>(0.55, 0.68, 0.85) * u.fx.x * (0.35 + 0.65 * max(n.y, 0.0));
+  // Emergency flash: dying cold fluorescent flicker overhead.
+  light += vec3<f32>(0.42, 0.56, 0.78) * u.fx.x * (0.35 + 0.65 * max(n.y, 0.0));
 
-  // Torch: wide cone + hotspot (shadowed) + omni spill around the player.
+  // Torch: focused cone + wet specular glint + subtle close spill.
+  var spec = vec3<f32>(0.0);
   if (u.cam.w > 0.5) {
     let cosang = dot(dir, normalize(u.torch_dir.xyz));
-    let cone = smoothstep(0.52, 0.92, cosang);
-    let hotspot = smoothstep(0.90, 0.995, cosang);
-    let atten = 1.0 / (1.0 + 0.16 * dist + 0.012 * dist * dist);
-    let beam = (cone * 0.85 + hotspot * 0.75) * atten * wrap_diff(n, -dir)
-             * (0.35 + 0.65 * torch_shadow(in.shadow_pos));
-    let spill = 0.24 / (1.0 + 0.30 * dist + 0.09 * dist * dist)
+    let cone = smoothstep(0.62, 0.94, cosang);
+    let hotspot = smoothstep(0.92, 0.995, cosang);
+    let atten = 1.0 / (1.0 + 0.22 * dist + 0.025 * dist * dist);
+    let sh = 0.18 + 0.82 * torch_shadow(in.shadow_pos);
+    let beam = (cone * 0.80 + hotspot * 0.95) * atten * wrap_diff(n, -dir) * sh;
+    let spill = 0.10 / (1.0 + 0.45 * dist + 0.18 * dist * dist)
               * (0.45 + 0.55 * wrap_diff(n, -dir));
-    light += vec3<f32>(1.0, 0.85, 0.60) * (beam * 5.2 + spill) * u.torch_dir.w;
+    light += vec3<f32>(0.95, 0.84, 0.64) * (beam * 4.6 + spill) * u.torch_dir.w;
+    if (spec_pow > 0.0) {
+      let s = pow(max(dot(n, -dir), 0.0), 28.0) * cone * atten * sh * spec_pow;
+      spec += vec3<f32>(0.95, 0.88, 0.76) * s * 2.2 * u.torch_dir.w;
+    }
   }
 
-  // Point lights: ceiling/desk lamps, glowing pickups, exit, monster eyes.
+  // Point lights: dim dying lamps, glowing pickups, exit, monster eyes.
   for (var i = 0; i < 12; i++) {
     let lp = u.light_pos[i];
     let lc = u.light_col[i];
@@ -147,15 +158,15 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
     let lv = lp.xyz - in.world;
     let ld = length(lv);
     let fall = clamp(1.0 - ld / lp.w, 0.0, 1.0);
-    let att = fall * fall / (1.0 + 0.22 * ld);
+    let att = fall * fall / (1.0 + 0.28 * ld);
     light += lc.rgb * lc.w * att * wrap_diff(n, lv / max(ld, 0.001));
   }
 
-  var col = base * light + base * in.emissive * 1.35 * in.glow;
+  var col = base * light + spec + base * in.emissive * 1.45 * in.glow;
 
-  // Fog fades to dark blue-grey, never to a black hole.
-  let fog = exp(-dist * 0.038);
-  col = mix(vec3<f32>(0.010, 0.012, 0.018), col, fog);
+  // Dense horror fog: corridors beyond ~12 m vanish into cold blackness.
+  let fog = exp(-dist * 0.090);
+  col = mix(vec3<f32>(0.003, 0.004, 0.007), col, fog);
 
   // Red creep at the edges when it has your scent.
   if (u.misc.y > 0.5) {

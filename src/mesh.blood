@@ -26,6 +26,8 @@ pub const MAT_TILE: f32 = 4.0
 pub const MAT_CLOTH: f32 = 5.0
 pub const MAT_PLASTER: f32 = 6.0
 pub const MAT_STONE: f32 = 7.0
+pub const MAT_BOOKS: f32 = 8.0
+pub const MAT_SKIN: f32 = 9.0
 
 @derive(Copy)
 pub struct Col {
@@ -75,11 +77,11 @@ pub struct Mesh {
 /// A mesh with room for roughly 800k vertices reserved up front, so
 /// building a whole room does not keep reallocating the buffer.
 pub fn Mesh.new() -> Mesh {
-    Mesh { data: Vec.with_capacity<f32>(9000000), xf: M4.id(), stack: [] }
+    Mesh { data: Vec.with_capacity<f32>(2500000), xf: M4.id(), stack: [] }
 }
 
 /// Current vertex count; remember it before building a part.
-pub fn Mesh.mark(m: Mesh) -> u32 { (m.data.len() / 11).to_u32() }
+pub fn Mesh.mark(m: Mesh) -> u32 { (m.data.len() / 13).to_u32() }
 
 /// The part built since an earlier mark.
 pub fn Mesh.part_from(m: Mesh, mark: u32) -> Part {
@@ -98,7 +100,7 @@ pub fn Mesh.pop_xf(mut m: Mesh) {
     m.xf = m.stack.pop() ?? m.xf
 }
 
-priv fn mesh_vert(mut m: Mesh, p: V3, n: V3, c: Col, o: Opt) {
+priv fn mesh_vert_uv(mut m: Mesh, p: V3, n: V3, c: Col, o: Opt, u: f32, v: f32) {
     let wp = m.xf.pt(p)
     let wn = m.xf.dir(n).norm()
     m.data.push(wp.x)
@@ -112,6 +114,26 @@ priv fn mesh_vert(mut m: Mesh, p: V3, n: V3, c: Col, o: Opt) {
     m.data.push(c.b)
     m.data.push(o.em)
     m.data.push(o.mat)
+    m.data.push(u)
+    m.data.push(v)
+}
+
+priv fn mesh_vert(mut m: Mesh, p: V3, n: V3, c: Col, o: Opt) {
+    let wp = m.xf.pt(p)
+    let wn = m.xf.dir(n).norm()
+    let u = if absf(wn.y) > 0.7 { wp.x * 0.5 } else if absf(wn.x) > 0.7 { wp.z * 0.5 } else { wp.x * 0.5 }
+    let v = if absf(wn.y) > 0.7 { wp.z * 0.5 } else { wp.y * 0.5 }
+    mesh_vert_uv(mut m, p, n, c, o, u, v)
+}
+
+pub fn Mesh.uv_quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, u0: f32, v0: f32, u1: f32, v1: f32, col: Col, o: Opt) {
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    mesh_vert_uv(mut m, a, n, col, o, u0, v1)
+    mesh_vert_uv(mut m, b, n, col, o, u1, v1)
+    mesh_vert_uv(mut m, c, n, col, o, u1, v0)
+    mesh_vert_uv(mut m, a, n, col, o, u0, v1)
+    mesh_vert_uv(mut m, c, n, col, o, u1, v0)
+    mesh_vert_uv(mut m, d, n, col, o, u0, v0)
 }
 
 priv fn mesh_tri_n(mut m: Mesh, a: V3, b: V3, c: V3, col: Col, o: Opt, n: V3) {
@@ -434,4 +456,9 @@ pub fn Placer.torus(p: Placer, mut m: Mesh, lx: f32, ly: f32, lz: f32, big_r: f3
 /// Rod between two local points; both ends go through the placer.
 pub fn Placer.rod(p: Placer, mut m: Mesh, a: V3, b: V3, r0: f32, r1: f32, col: Col, o: Opt) {
     m.rod(p.pt(a.x, a.y, a.z), p.pt(b.x, b.y, b.z), r0, r1, col, o)
+}
+
+/// UV-mapped quad in placer-local coordinates.
+pub fn Placer.uv_quad(p: Placer, mut m: Mesh, a: V3, b: V3, c: V3, d: V3, u0: f32, v0: f32, u1: f32, v1: f32, col: Col, o: Opt) {
+    m.uv_quad(p.pt(a.x, a.y, a.z), p.pt(b.x, b.y, b.z), p.pt(c.x, c.y, c.z), p.pt(d.x, d.y, d.z), u0, v0, u1, v1, col, o)
 }

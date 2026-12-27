@@ -1,0 +1,189 @@
+namespace ba
+
+// Procedural RGBA8 horror texture generator in Blood (256x256, 8 layers).
+// Generated once at startup; host.js uploads the 8 layers into a WebGPU
+// 2d-array texture with linear/repeat sampling. Zero external image assets.
+//
+// Layers (1-indexed in vertex `mat`, 0 = untextured):
+//   1: Aged stained wood (shelves, beams, desks, crates)
+//   2: Bookshelf bay atlas (4 rows of weathered books & archive boxes)
+//   3: Damp, cracked basement checkerboard floor tiles
+//   4: Mouldy, water-streaked dark plaster ceiling/walls
+//   5: Rusted, scratched dark steel & iron
+//   6: Aged, stained archival paper with faint ink lines
+//   7: Veined, scarred dark monster flesh
+//   8: Dark grimy concrete/masonry backing
+
+pub const TEX_SIZE: u32 = 256
+pub const TEX_LAYERS: u32 = 8
+
+pub const TEX_NONE: f32 = 0.0
+pub const TEX_WOOD: f32 = 1.0
+pub const TEX_BOOKS: f32 = 2.0
+pub const TEX_TILE: f32 = 3.0
+pub const TEX_PLASTER: f32 = 4.0
+pub const TEX_METAL: f32 = 5.0
+pub const TEX_PAPER: f32 = 6.0
+pub const TEX_SKIN: f32 = 7.0
+pub const TEX_WALL: f32 = 8.0
+
+@overflow(wrap)
+priv fn ih(x: i32, y: i32, s: u32) -> f32 {
+    let h: u32 = x.to_u32() * 374761393u32 + y.to_u32() * 668265263u32 + s * 2246822519u32
+    h = (h ^ (h >> 13)) * 1274126177u32
+    ((h ^ (h >> 16)) & 0xffffffu32).to_f32() / 16777216.0
+}
+
+priv fn vnoise(x: f32, y: f32, period: i32, s: u32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let tx = x - fx
+    let ty = y - fy
+    let ux = tx * tx * (3.0 - 2.0 * tx)
+    let uy = ty * ty * (3.0 - 2.0 * ty)
+    let x0 = ((fx.to_i32() % period) + period) % period
+    let y0 = ((fy.to_i32() % period) + period) % period
+    let x1 = (x0 + 1) % period
+    let y1 = (y0 + 1) % period
+    let a = ih(x0, y0, s)
+    let b = ih(x1, y0, s)
+    let c = ih(x0, y1, s)
+    let d = ih(x1, y1, s)
+    let ab = a + (b - a) * ux
+    let cd = c + (d - c) * ux
+    ab + (cd - ab) * uy
+}
+
+priv fn fbm(u: f32, v: f32, base: i32, s: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let p = base
+    for oct in 0u32..4u32 {
+        sum += vnoise(u * p.to_f32(), v * p.to_f32(), p, s + oct * 31u32) * amp
+        p = p * 2
+        amp = amp * 0.5
+    }
+    sum
+}
+
+priv fn put_px(mut out: [u8], idx: u64, r: f32, g: f32, b: f32, a: f32) {
+    out[idx + 0] = (clampf(r, 0.0, 1.0) * 255.0).to_u8()
+    out[idx + 1] = (clampf(g, 0.0, 1.0) * 255.0).to_u8()
+    out[idx + 2] = (clampf(b, 0.0, 1.0) * 255.0).to_u8()
+    out[idx + 3] = (clampf(a, 0.0, 1.0) * 255.0).to_u8()
+}
+
+pub fn tex_byte_len() -> u32 { TEX_SIZE * TEX_SIZE * 4u32 }
+
+pub fn gen_texture(layer: u32, mut out: [u8]) -> u32 {
+    let sz = TEX_SIZE.to_u64()
+    if out.len() < sz * sz * 4 { return 0u32 }
+    let inv = 1.0 / TEX_SIZE.to_f32()
+    for py in 0u64..sz {
+        let v = py.to_f32() * inv
+        for px in 0u64..sz {
+            let u = px.to_f32() * inv
+            let idx = (py * sz + px) * 4
+            if layer == 0 {
+                // 1: Aged stained wood
+                let n = fbm(u, v, 6, 11u32)
+                let grain = sinf((u * 14.0 + n * 3.5) * TAU) * 0.5 + 0.5
+                let plank = if px % 64 < 2 { 0.45 } else { 1.0 }
+                let damp = 1.0 - smooth(0.65, 1.0, v) * (0.35 + 0.25 * n)
+                let base = (0.55 + 0.35 * grain + (n - 0.5) * 0.25) * plank * damp
+                put_px(mut out, idx, base, base * 0.92, base * 0.82, 1.0)
+            } else if layer == 1 {
+                // 2: Bookshelf bay atlas (4 shelf rows packed vertically)
+                let row_f = v * 4.0
+                let row = std.f32.floor(row_f).to_i32()
+                let ry = row_f - row.to_f32() // 0..1 within row (0=top, 1=bottom)
+                let grime = fbm(u, v, 8, 41u32)
+                if ry > 0.88 {
+                    // Shelf lip shadow + wood edge
+                    let lip = 0.28 + 0.15 * grime
+                    put_px(mut out, idx, lip * 0.42, lip * 0.30, lip * 0.20, 1.0)
+                } else {
+                    // Variable-width spines across u
+                    let slot_f = u * 18.0 + row.to_f32() * 3.7
+                    let slot = std.f32.floor(slot_f).to_i32()
+                    let sx = slot_f - slot.to_f32()
+                    let h_top = 0.10 + ih(slot, row, 7u32) * 0.26
+                    let gap = ih(slot, row, 13u32) < 0.12
+                    if ry < h_top || gap || sx < 0.06 || sx > 0.94 {
+                        // Dark recess behind books
+                        let bk = 0.04 + 0.04 * grime
+                        put_px(mut out, idx, bk, bk * 0.9, bk * 0.85, 1.0)
+                    } else {
+                        let csel = ih(slot, row, 19u32)
+                        let r: f32 = 0.28
+                        let g: f32 = 0.22
+                        let b: f32 = 0.18
+                        if csel < 0.20 { r = 0.42; g = 0.14; b = 0.11 }
+                        else if csel < 0.40 { r = 0.14; g = 0.25; b = 0.19 }
+                        else if csel < 0.58 { r = 0.16; g = 0.20; b = 0.34 }
+                        else if csel < 0.78 { r = 0.46; g = 0.38; b = 0.26 }
+                        else { r = 0.32; g = 0.26; b = 0.22 }
+                        // Rounded spine shading + dust + worn title band
+                        let cyl_shade = 0.65 + 0.35 * sinf(sx * PI)
+                        let band = if ry > h_top + 0.14 && ry < h_top + 0.22 && ih(slot, row, 23u32) < 0.65 { 1.35 } else { 1.0 }
+                        let dust = 1.0 - grime * 0.32
+                        put_px(mut out, idx, r * cyl_shade * band * dust, g * cyl_shade * band * dust, b * cyl_shade * band * dust, 1.0)
+                    }
+                }
+            } else if layer == 2 {
+                // 3: Damp, cracked basement checkerboard tiles (2x2 tiles per UV repeat)
+                let tx = u * 2.0
+                let ty = v * 2.0
+                let cx = std.f32.floor(tx).to_i32()
+                let cy = std.f32.floor(ty).to_i32()
+                let fx = tx - cx.to_f32()
+                let fy = ty - cy.to_f32()
+                let n = fbm(u, v, 8, 71u32)
+                let grout = fx < 0.04 || fx > 0.96 || fy < 0.04 || fy > 0.96
+                let checker = if (cx + cy) % 2 == 0 { 0.88 } else { 0.58 }
+                let stain = 1.0 - smooth(0.55, 0.85, n) * 0.55
+                let crack = if absf(fbm(u * 2.0, v * 2.0, 10, 97u32) - 0.5) < 0.018 { 0.45 } else { 1.0 }
+                let val = (if grout { 0.22 } else { checker * (0.78 + 0.35 * n) }) * stain * crack
+                // Subtle rusty/mossy tint in stains
+                put_px(mut out, idx, val * (1.0 + (1.0 - stain) * 0.18), val * 0.96, val * 0.90, 1.0)
+            } else if layer == 3 {
+                // 4: Mouldy, water-streaked dark plaster
+                let n = fbm(u, v, 6, 101u32)
+                let n2 = fbm(u, v, 16, 131u32)
+                let mould = 1.0 - smooth(0.52, 0.78, n) * 0.55
+                let val = (0.55 + 0.35 * n2) * mould
+                put_px(mut out, idx, val * 0.92, val * 0.96, val * 0.88, 1.0)
+            } else if layer == 4 {
+                // 5: Rusted, scratched brushed metal
+                let n = fbm(u, v, 8, 151u32)
+                let brush = fbm(u * 0.3, v * 6.0, 12, 167u32)
+                let rust = smooth(0.56, 0.78, n)
+                let base = 0.65 + 0.35 * brush
+                let r = mixf(base, 0.48 * base, rust)
+                let g = mixf(base, 0.24 * base, rust)
+                let b = mixf(base, 0.14 * base, rust)
+                put_px(mut out, idx, r, g, b, 1.0)
+            } else if layer == 5 {
+                // 6: Aged stained archival paper with faint lines
+                let n = fbm(u, v, 6, 191u32)
+                let edge_age = maxf(absf(u - 0.5), absf(v - 0.5)) * 2.0
+                let stain = 1.0 - smooth(0.65, 1.0, edge_age) * 0.35 - smooth(0.55, 0.85, n) * 0.25
+                let line = if py % 14 < 2 && px > 24 && px < 220 && ih(px.to_i32() / 6, py.to_i32() / 14, 211u32) > 0.22 { 0.52 } else { 1.0 }
+                let val = (0.85 + 0.15 * n) * stain * line
+                put_px(mut out, idx, val, val * 0.94, val * 0.80, 1.0)
+            } else if layer == 6 {
+                // 7: Veined, scarred dark monster skin
+                let n = fbm(u, v, 8, 233u32)
+                let vein = 1.0 - smooth(0.0, 0.04, absf(fbm(u, v, 12, 251u32) - 0.5)) * 0.55
+                let val = (0.65 + 0.35 * n) * vein
+                put_px(mut out, idx, val * 1.08, val * 0.88, val * 0.92, 1.0)
+            } else {
+                // 8: Grimy concrete / masonry backing
+                let n = fbm(u, v, 8, 277u32)
+                let val = 0.45 + 0.45 * n
+                put_px(mut out, idx, val * 0.95, val * 0.95, val, 1.0)
+            }
+        }
+    }
+    (sz * sz * 4).to_u32()
+}

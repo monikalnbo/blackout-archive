@@ -69,21 +69,16 @@ pub fn build_scene(cells: Vec<u8>) -> Scene {
     let world_w = MAP_W.to_f32() * CELL
     let world_h = MAP_H.to_f32() * CELL
 
-    // Floor: worn checker tiles with grout base; ceiling panels + beams.
-    m.box(world_w * 0.5, -0.06, world_h * 0.5, world_w, 0.12, world_h,
-        col(0.05, 0.05, 0.05), Opt { mat: MAT_STONE, ..Opt {} })
+    // Single UV-mapped tiled basement floor (replaces 391 individual tile boxes).
+    m.uv_quad(
+        v3(0.0, 0.024, world_h),
+        v3(world_w, 0.024, world_h),
+        v3(world_w, 0.024, 0.0),
+        v3(0.0, 0.024, 0.0),
+        0.0, 0.0, MAP_W.to_f32() * 0.5, MAP_H.to_f32() * 0.5,
+        col(0.32, 0.30, 0.28), Opt { mat: MAT_TILE, ..Opt {} }
+    )
     let cz: i64 = 0
-    while cz < MAP_H {
-        let cx: i64 = 0
-        while cx < MAP_W {
-            let v = 0.85 + hashf(cx.to_f32(), cz.to_f32(), 7.0) * 0.3
-            let base = if (cx + cz) % 2 == 0 { col_floor_a() } else { col_floor_b() }
-            m.box(cell_center(cx), 0.012, cell_center(cz), CELL - 0.06, 0.024, CELL - 0.06,
-                col_scaled(base, v), Opt { mat: MAT_TILE, ..Opt {} })
-            cx += 1
-        }
-        cz += 1
-    }
     m.box(world_w * 0.5, 3.42, world_h * 0.5, world_w, 0.24, world_h,
         col_ceiling(), Opt { mat: MAT_PLASTER, ..Opt {} })
     cz = 0
@@ -152,7 +147,7 @@ pub fn build_scene(cells: Vec<u8>) -> Scene {
                 let cxf = cx.to_f32()
                 let czf = cz.to_f32()
                 if (cx + cz) % 3 == 0 && hashf(cxf, czf, 11.0) < 0.5 {
-                    let lit = hashf(cxf, czf, 12.0) < 0.34
+                    let lit = hashf(cxf, czf, 12.0) < 0.20
                     piece_hanging_lamp(mut m, wx, wz, lit, mut lamps)
                 }
                 // First neighbouring wall in models.js order:

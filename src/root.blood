@@ -75,6 +75,19 @@ pub fn ba_pcm_len(kind: u32) -> u32 { pcm_len(kind) }
 @export("ba_pcm")
 pub fn ba_pcm(kind: u32, mut out: [f32]) -> u32 { synth_pcm(kind, mut out) }
 
+// Procedural horror textures synthesized in Blood (256x256 RGBA8, 8 layers).
+@export("ba_tex_size")
+pub fn ba_tex_size() -> u32 { TEX_SIZE }
+
+@export("ba_tex_layers")
+pub fn ba_tex_layers() -> u32 { TEX_LAYERS }
+
+@export("ba_tex_len")
+pub fn ba_tex_len() -> u32 { tex_byte_len() }
+
+@export("ba_tex")
+pub fn ba_tex(layer: u32, mut out: [u8]) -> u32 { gen_texture(layer, mut out) }
+
 // Static maze for the tests: [width, height, wall_cx, wall_cz, ...].
 // Returns floats written.
 @export("ba_map")

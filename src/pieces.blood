@@ -75,10 +75,11 @@ priv fn opt_cloth_open() -> Opt { Opt { mat: MAT_CLOTH, open_back: true, ..Opt {
 
 // ---- furniture pieces (each modeled part by part, facing +Z) --------------
 
-// One archive shelving face: uprights, shelf boards, cornice moulding,
-// plinth, and rows of books / archive boxes with labels. The face sits
-// at local z ~0.86..1.0, i.e. on the surface of a 2 m wall cell whose
-// centre is (x, z); yaw turns local +Z toward the exposed side.
+// One archive shelving face: 3D structural frame (uprights, shelf boards,
+// cornice moulding, plinth) + ONE UV-mapped textured quad for the 4 rows
+// of weathered books/archive boxes (MAT_BOOKS). Replaces ~60 tiny 3D
+// boxes per face, cutting total vertex count by ~10x while looking far
+// richer and grittier.
 pub fn piece_shelf_face(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
     let p = placer(x, z, yaw)
     let si: i64 = 0
@@ -95,57 +96,22 @@ pub fn piece_shelf_face(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
     let li: i64 = 0
     while li < 4 {
         let base_y = if li == 0 { 0.20 } else if li == 1 { 0.90 } else if li == 2 { 1.60 } else { 2.30 }
-        let lif = li.to_f32()
         p.box(mut m, 0.0, base_y, 0.87, 1.84, 0.05, 0.26, col_shelf_wood(), opt_wood_open())
-        if hashf(seed, lif, 1.0) < 0.42 {
-            // Archive boxes: body + lid strip + label.
-            let bx: f32 = -0.86
-            let bi: i64 = 0
-            while bx < 0.66 {
-                let bif = bi.to_f32()
-                let w = 0.42 + hashf(seed + bif, lif, 2.0) * 0.16
-                let c = box_color(pick4(hashf(seed + bif, lif, 3.0)))
-                let h = 0.48 + hashf(seed + bif, lif, 4.0) * 0.12
-                p.box(mut m, bx + w / 2.0, base_y + 0.03 + h / 2.0, 0.87, w - 0.02, h, 0.22, c, opt_paper_open())
-                p.box(mut m, bx + w / 2.0, base_y + 0.03 + h - 0.025, 0.90, w, 0.05, 0.24, col_shelf_dark(), opt_paper_open())
-                p.box(mut m, bx + w / 2.0, base_y + 0.34, 0.99, w * 0.55, 0.15, 0.012, col_label(), opt_paper_open())
-                bx += w + 0.015
-                bi += 1
-            }
-        } else {
-            // Book clusters (cloth shader stripes read as individual
-            // spines), plus a leaning volume for silhouette.
-            let bx: f32 = -0.86
-            let bi: i64 = 0
-            while bx < 0.62 {
-                let bif = bi.to_f32()
-                let r = hashf(seed + bif * 3.0, lif, 5.0)
-                if r > 0.90 {
-                    // Horizontal stack of three.
-                    let s_idx: i64 = 0
-                    while s_idx < 3 {
-                        let c = book_color(pick8(hashf(seed + (bi + s_idx).to_f32(), lif, 6.0)))
-                        p.box(mut m, bx + 0.17, base_y + 0.07 + s_idx.to_f32() * 0.085, 0.87, 0.34, 0.08, 0.24, c, opt_cloth_open())
-                        s_idx += 1
-                    }
-                    bx += 0.38
-                } else {
-                    let w = 0.26 + hashf(seed + bif, lif, 7.0) * 0.18
-                    let h = 0.46 + hashf(seed + bif, lif, 8.0) * 0.16
-                    let c = book_color(pick8(hashf(seed + bif, lif, 9.0)))
-                    p.box(mut m, bx + w / 2.0, base_y + 0.03 + h / 2.0, 0.87, w, h, 0.20, c, opt_cloth_open())
-                    if hashf(seed + bif, lif, 11.0) < 0.55 {
-                        p.box(mut m, bx + w / 2.0, base_y + 0.03 + h * 0.80, 0.975, w * 0.92, 0.02, 0.012, col_brass(), opt_metal_open())
-                    }
-                    bx += w + 0.012
-                }
-                bi += 1
-            }
-            let lean = book_color(pick8(hashf(seed, lif, 10.0)))
-            p.box(mut m, 0.78, base_y + 0.27, 0.87, 0.09, 0.54, 0.20, lean, Opt { mat: MAT_CLOTH, roll: 0.18, open_back: true, ..Opt {} })
-        }
         li += 1
     }
+    // Single textured book-bay quad spanning the 4 shelf levels (z=0.92).
+    // Random horizontal offset per bay via seed keeps every shelf unique.
+    let uoff = hashf(seed, 1.0, 7.0)
+    p.uv_quad(
+        mut m,
+        v3(-0.89, 0.22, 0.92),
+        v3(0.89, 0.22, 0.92),
+        v3(0.89, 2.98, 0.92),
+        v3(-0.89, 2.98, 0.92),
+        uoff, 0.0, uoff + 1.0, 1.0,
+        col(0.88, 0.85, 0.80),
+        Opt { mat: MAT_BOOKS, ..Opt {} }
+    )
 }
 
 priv fn crate_one(mut m: Mesh, x: f32, z: f32, yaw: f32, oy: f32, seed: f32) {

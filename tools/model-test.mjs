@@ -17,9 +17,9 @@ const assert = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); proces
 
 // ---- mesh ----------------------------------------------------------------------
 const meshFloats = e.ba_mesh_len(h);
-assert(meshFloats > 500000, `mesh floats ${meshFloats} (>500k expected)`);
-assert(meshFloats % 11 === 0, `mesh floats ${meshFloats} not a multiple of 11`);
-const verts = meshFloats / 11;
+assert(meshFloats > 300000, `mesh floats ${meshFloats} (>300k expected)`);
+assert(meshFloats % 13 === 0, `mesh floats ${meshFloats} not a multiple of 13`);
+const verts = meshFloats / 13;
 const meshP = alloc(meshFloats);
 e.ba_mesh(h, meshP, meshFloats);
 const mesh = view(meshP, meshFloats).slice();
@@ -28,8 +28,8 @@ const matsUsed = new Set();
 let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 let minZ = Infinity, maxZ = -Infinity;
 for (let v = 0; v < verts; v++) {
-  const o = v * 11;
-  for (let k = 0; k < 11; k++)
+  const o = v * 13;
+  for (let k = 0; k < 13; k++)
     assert(Number.isFinite(mesh[o + k]), `vertex ${v} field ${k} non-finite`);
   minX = Math.min(minX, mesh[o]); maxX = Math.max(maxX, mesh[o]);
   minY = Math.min(minY, mesh[o + 1]); maxY = Math.max(maxY, mesh[o + 1]);
@@ -82,4 +82,12 @@ for (let t = 0; t < 120; t++) {
 }
 checkDraws('after 2s walk', draws);
 
+// ---- Blood-generated textures --------------------------------------------------
+const texSize = e.ba_tex_size(), texLayers = e.ba_tex_layers(), texLen = e.ba_tex_len();
+assert(texSize === 256 && texLayers === 8 && texLen === 256 * 256 * 4, 'tex dimensions');
+const texP = e.blood_alloc(texLen, 4) >>> 0;
+for (let l = 0; l < texLayers; l++) {
+  assert(e.ba_tex(l, texP, texLen) === texLen, `tex layer ${l}`);
+}
+console.log(`textures: ${texLayers}x${texSize}x${texSize} RGBA8 synthesized in Blood`);
 console.log('model test OK');

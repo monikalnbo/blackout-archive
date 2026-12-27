@@ -32,7 +32,7 @@ fn hash(p: vec2<f32>) -> f32 {
 
 fn bright(uv: vec2<f32>) -> vec3<f32> {
   let c = textureSampleLevel(scene_tex, scene_samp, uv, 0.0).rgb;
-  return max(c - vec3<f32>(0.55), vec3<f32>(0.0));
+  return max(c - vec3<f32>(0.78), vec3<f32>(0.0));
 }
 
 @fragment
@@ -53,15 +53,15 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
           + bright(uv + vec2<f32>( r2.x, -r2.y)) + bright(uv + vec2<f32>(-r2.x, -r2.y))) * 0.075;
   bloom += (bright(uv + vec2<f32>( r3.x, 0.0)) + bright(uv + vec2<f32>(-r3.x, 0.0))
           + bright(uv + vec2<f32>(0.0,  r3.y)) + bright(uv + vec2<f32>(0.0, -r3.y))) * 0.045;
-  col += bloom * 0.85;
+  col += bloom * 0.45;
 
   // Exposure, soft highlight rolloff, gamma to the (non-sRGB) canvas.
   col *= p.exposure;
-  col = col / (1.0 + col * 0.32);
+  col = col / (1.0 + col * 0.35);
   col = pow(max(col, vec3<f32>(0.0)), vec3<f32>(0.4545));
 
-  let vig = 1.0 - 0.42 * dot(in.ndc, in.ndc);
-  col *= vig;
-  col += (hash(in.ndc * 913.7 + p.time) - 0.5) * 0.012;
+  let vig = 1.0 - 0.62 * dot(in.ndc, in.ndc);
+  col *= max(vig, 0.0);
+  col += (hash(in.ndc * 913.7 + p.time) - 0.5) * 0.016;
   return vec4<f32>(col, 1.0);
 }

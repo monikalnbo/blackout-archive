@@ -39,16 +39,16 @@ const step = (inp, dt = 1 / 60) => {
   return draws;
 };
 
-// ---- mesh: one static+dynamic buffer, 11 floats/vertex ----------------------
+// ---- mesh: one static+dynamic buffer, 13 floats/vertex ----------------------
 const meshFloats = e.ba_mesh_len(h);
 assert(meshFloats > 500000, `mesh floats ${meshFloats} (>500k expected)`);
-assert(meshFloats % 11 === 0, `mesh floats ${meshFloats} not a multiple of 11`);
+assert(meshFloats % 13 === 0, `mesh floats ${meshFloats} not a multiple of 13`);
 const meshP = alloc(meshFloats);
 e.ba_mesh(h, meshP, meshFloats);
 const mesh = view(meshP, meshFloats);
 for (let i = 0; i < meshFloats; i++)
   assert(Number.isFinite(mesh[i]), `mesh non-finite at ${i}`);
-console.log(`mesh: ${meshFloats / 11} verts (${meshFloats} floats)`);
+console.log(`mesh: ${meshFloats / 13} verts (${meshFloats} floats)`);
 
 // ---- step/read: draws, globals, lights ---------------------------------------
 const draws0 = step([0, 0, 0, 0, 0, 0, 0, 0], 0);
