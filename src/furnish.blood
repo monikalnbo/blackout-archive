@@ -35,11 +35,20 @@ pub struct ChairObstacle {
     intact: bool = true
 }
 
+pub struct PropInst {
+    part_id: u32 = 0
+    x: f32 = 0.0
+    z: f32 = 0.0
+    yaw: f32 = 0.0
+}
+
 pub struct Scene {
     mesh: Mesh = Mesh.new()
     lamps: Vec<Lamp> = []
     solids: Vec<Solid> = []
     chairs: Vec<ChairObstacle> = []
+    prefabs: Vec<Part> = []
+    props: Vec<PropInst> = []
     static_part: Part = Part { first: 0, count: 0 }
     cabinet: Part = Part { first: 0, count: 0 }
     battery: Part = Part { first: 0, count: 0 }
@@ -131,34 +140,8 @@ priv fn build_chunk_into(
         }
     }
 
-    // Shelving wall blocks + exposed faces in this chunk band.
-    cz = rz0
-    while cz < rz1 {
-        cx = 0
-        while cx < MAP_W {
-            if cell_is_wall(cells, cx, cz) {
-                let wx = cell_center(cx)
-                let wz = cell_center(cz)
-                let v = 0.85 + hashf(cx.to_f32(), cz.to_f32(), 0.0) * 0.3
-                m.box(wx, 1.55, wz, 1.72, 3.1, 1.72, col_scaled(col_shelf_dark(), v), Opt { mat: MAT_WOOD, ..Opt {} })
-                let di: i64 = 0
-                while di < 4 {
-                    let dx: i64 = if di == 0 { 1 } else if di == 1 { -1 } else { 0 }
-                    let dz: i64 = if di == 2 { 1 } else if di == 3 { -1 } else { 0 }
-                    if !cell_is_wall(cells, cx + dx, cz + dz) {
-                        let yaw = if di == 0 { PI * 0.5 } else if di == 1 { -PI * 0.5 } else if di == 2 { 0.0 } else { PI }
-                        let seed = (cx * 31 + cz * 17 + di * 101).to_f32()
-                        piece_shelf_face(mut m, wx, wz, yaw, seed)
-                    }
-                    di += 1
-                }
-            }
-            cx += 1
-        }
-        cz += 1
-    }
-
-    // Furnishing in open cells of this chunk band (tightened footprints).
+    // Floor, ceiling, beams, pipes, hanging lamps, and scattered papers only;
+    // walls, shelves, and props are instanced dynamically from prefabs.
     let fz0 = if rz0 < 1 { 1 } else { rz0 }
     let fz1 = if rz1 > MAP_H - 1 { MAP_H - 1 } else { rz1 }
     cz = fz0
@@ -174,59 +157,11 @@ priv fn build_chunk_into(
                     let lit = hashf(cxf, czf, 12.0) < 0.20
                     piece_hanging_lamp(mut m, wx, wz, lit, mut lamps)
                 }
-                let dx: i64 = 0
-                let dz: i64 = 0
-                let found = false
-                if cell_is_wall(cells, cx, cz - 1) { dz = -1; found = true }
-                else if cell_is_wall(cells, cx, cz + 1) { dz = 1; found = true }
-                else if cell_is_wall(cells, cx - 1, cz) { dx = -1; found = true }
-                else if cell_is_wall(cells, cx + 1, cz) { dx = 1; found = true }
-                if found {
-                    let yaw = if dz == -1 { 0.0 } else if dz == 1 { PI } else if dx == -1 { PI * 0.5 } else { -PI * 0.5 }
-                    let dxf = dx.to_f32()
-                    let dzf = dz.to_f32()
-                    let px = wx + dxf * 0.66
-                    let pz = wz + dzf * 0.66
-                    let r = hashf(cxf, czf, 13.0)
-                    let seed = (cx * 13 + cz * 7).to_f32()
-                    if r < 0.10 {
-                        let tilt = (hashf(cxf, czf, 14.0) - 0.5) * 0.4
-                        let stacked = hashf(cxf, czf, 15.0) < 0.5
-                        piece_crate(mut m, px, pz, yaw + tilt, seed, stacked)
-                        if record_meta { add_solid(mut solids, px, pz, 0.58, 0.58, yaw, cx, cz) }
-                    } else if r < 0.16 {
-                        piece_card_catalog(mut m, px, pz, yaw, seed)
-                        if record_meta { add_solid(mut solids, px, pz, 1.24, 0.46, yaw, cx, cz) }
-                    } else if r < 0.21 {
-                        piece_ladder(mut m, wx + dxf * 0.35, wz + dzf * 0.35, yaw, seed)
-                    } else if r < 0.26 {
-                        piece_radiator(mut m, px, pz, yaw, seed)
-                    } else if r < 0.30 {
-                        piece_cart(mut m, wx, wz, yaw + 0.3, seed)
-                    } else if r < 0.34 {
-                        piece_paper_pile(mut m, wx + (hashf(cxf, czf, 16.0) - 0.5), wz + (hashf(cxf, czf, 17.0) - 0.5), yaw, seed)
-                    } else if r < 0.37 {
-                        piece_extinguisher(mut m, wx + dxf * 0.78, wz + dzf * 0.78, yaw, seed)
-                    } else if r < 0.42 {
-                        let tx = wx + dxf * 0.44
-                        let tz = wz + dzf * 0.44
-                        piece_desk_and_chair(mut m, tx, tz, yaw, seed, mut lamps)
-                        if record_meta {
-                            add_solid(mut solids, tx + sinf(yaw) * 0.04, tz + cosf(yaw) * 0.04, 1.32, 0.72, yaw, cx, cz)
-                        }
-                    }
-                    let r2 = hashf(cxf, czf, 18.0)
-                    if r2 < 0.05 {
-                        piece_wall_clock(mut m, wx + dxf * 0.96, wz + dzf * 0.96, yaw, seed)
-                    } else if r2 < 0.11 {
-                        piece_notice_board(mut m, wx + dxf * 0.96, wz + dzf * 0.96, yaw, seed)
-                    }
-                    if hashf(cxf, czf, 19.0) < 0.22 {
-                        let qx = wx + (hashf(cxf, czf, 20.0) - 0.5) * 1.2
-                        let qz = wz + (hashf(cxf, czf, 21.0) - 0.5) * 1.2
-                        let qyaw = hashf(cxf, czf, 22.0) * PI
-                        m.box(qx, 0.03, qz, 0.30, 0.006, 0.42, col_paper(), Opt { mat: MAT_PAPER, yaw: qyaw, ..Opt {} })
-                    }
+                if hashf(cxf, czf, 19.0) < 0.22 {
+                    let qx = wx + (hashf(cxf, czf, 20.0) - 0.5) * 1.2
+                    let qz = wz + (hashf(cxf, czf, 21.0) - 0.5) * 1.2
+                    let qyaw = hashf(cxf, czf, 22.0) * PI
+                    m.box(qx, 0.03, qz, 0.30, 0.006, 0.42, col_paper(), Opt { mat: MAT_PAPER, yaw: qyaw, ..Opt {} })
                 }
             }
             cx += 1
@@ -236,22 +171,68 @@ priv fn build_chunk_into(
     (z0_m, z1_m)
 }
 
-/// Fast startup: builds ONLY dynamic parts + lamps + solids (~8.5k verts, <5ms).
-/// Static chunks 0..3 are built and freed incrementally via `build_static_chunk`.
-pub fn build_scene_meta(cells: Vec<u8>) -> Scene {
-    let m = Mesh { data: Vec.with_capacity<f32>(160000), xf: M4.id(), stack: [] }
-    let lamps: Vec<Lamp> = []
-    let solids: Vec<Solid> = []
-    let chairs: Vec<ChairObstacle> = []
+priv fn build_prefabs(mut m: Mesh) -> Vec<Part> {
+    let prefabs: Vec<Part> = []
+    let dummy_lamps: Vec<Lamp> = []
+    let mark = m.mark()
+    m.box(0.0, 1.55, 0.0, 1.72, 3.1, 1.72, col_shelf_dark(), Opt { mat: MAT_WOOD, ..Opt {} })
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_shelf_face(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_crate(mut m, 0.0, 0.0, 0.0, 1.0, false)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_card_catalog(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_desk_and_chair(mut m, 0.0, 0.0, 0.0, 1.0, mut dummy_lamps)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_radiator(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_ladder(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_cart(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_extinguisher(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    mark = m.mark()
+    piece_notice_board(mut m, 0.0, 0.0, 0.0, 1.0)
+    prefabs.push(m.part_from(mark))
+    prefabs
+}
 
-    // Collect lamps and solids deterministically without allocating static mesh vertices.
-    let cz: i64 = 1
-    while cz < MAP_H - 1 {
-        let cx: i64 = 1
-        while cx < MAP_W - 1 {
-            if !cell_is_wall(cells, cx, cz) {
-                let wx = cell_center(cx)
-                let wz = cell_center(cz)
+priv fn populate_meta(
+    cells: Vec<u8>,
+    mut lamps: Vec<Lamp>,
+    mut solids: Vec<Solid>,
+    mut chairs: Vec<ChairObstacle>,
+    mut props: Vec<PropInst>
+) {
+    let cz: i64 = 0
+    while cz < MAP_H {
+        let cx: i64 = 0
+        while cx < MAP_W {
+            let wx = cell_center(cx)
+            let wz = cell_center(cz)
+            if cell_is_wall(cells, cx, cz) {
+                props.push(PropInst { part_id: 0, x: wx, z: wz, yaw: 0.0 })
+                let di: i64 = 0
+                while di < 4 {
+                    let dx: i64 = if di == 0 { 1 } else if di == 1 { -1 } else { 0 }
+                    let dz: i64 = if di == 2 { 1 } else if di == 3 { -1 } else { 0 }
+                    if !cell_is_wall(cells, cx + dx, cz + dz) {
+                        let yaw = if di == 0 { PI * 0.5 } else if di == 1 { -PI * 0.5 } else if di == 2 { 0.0 } else { PI }
+                        props.push(PropInst { part_id: 1, x: wx, z: wz, yaw })
+                    }
+                    di += 1
+                }
+            } else if cx >= 1 && cx < MAP_W - 1 && cz >= 1 && cz < MAP_H - 1 {
                 let cxf = cx.to_f32()
                 let czf = cz.to_f32()
                 if (cx + cz) % 3 == 0 && hashf(cxf, czf, 11.0) < 0.5 && hashf(cxf, czf, 12.0) < 0.20 {
@@ -277,15 +258,30 @@ pub fn build_scene_meta(cells: Vec<u8>) -> Scene {
                     let dzf = dz.to_f32()
                     let px = wx + dxf * 0.66
                     let pz = wz + dzf * 0.66
-                    let seed = (cx * 13 + cz * 7).to_f32()
                     if r < 0.10 {
+                        let tilt = (hashf(cxf, czf, 14.0) - 0.5) * 0.4
+                        props.push(PropInst { part_id: 2, x: px, z: pz, yaw: yaw + tilt })
                         add_solid(mut solids, px, pz, 0.48, 0.48, yaw, cx, cz)
                     } else if r < 0.16 {
+                        props.push(PropInst { part_id: 3, x: px, z: pz, yaw })
                         add_solid(mut solids, px, pz, 1.10, 0.38, yaw, cx, cz)
+                    } else if r < 0.21 {
+                        props.push(PropInst { part_id: 6, x: wx + dxf * 0.35, z: wz + dzf * 0.35, yaw })
+                    } else if r < 0.26 {
+                        props.push(PropInst { part_id: 5, x: px, z: pz, yaw })
+                    } else if r < 0.30 {
+                        props.push(PropInst { part_id: 7, x: wx, z: wz, yaw: yaw + 0.3 })
+                    } else if r >= 0.34 && r < 0.37 {
+                        props.push(PropInst { part_id: 8, x: wx + dxf * 0.78, z: wz + dzf * 0.78, yaw })
                     } else if r >= 0.37 && r < 0.42 {
                         let tx = wx + dxf * 0.44
                         let tz = wz + dzf * 0.44
+                        props.push(PropInst { part_id: 4, x: tx, z: tz, yaw })
                         add_solid(mut solids, tx + sinf(yaw) * 0.04, tz + cosf(yaw) * 0.04, 1.14, 0.58, yaw, cx, cz)
+                    }
+                    let r2 = hashf(cxf, czf, 18.0)
+                    if r2 >= 0.05 && r2 < 0.11 {
+                        props.push(PropInst { part_id: 9, x: wx + dxf * 0.96, z: wz + dzf * 0.96, yaw })
                     }
                 }
             }
@@ -293,6 +289,17 @@ pub fn build_scene_meta(cells: Vec<u8>) -> Scene {
         }
         cz += 1
     }
+}
+
+/// Fast startup: builds ONLY prefab parts + dynamic parts + prop instances (~10k verts total).
+pub fn build_scene_meta(cells: Vec<u8>) -> Scene {
+    let m = Mesh { data: Vec.with_capacity<f32>(180000), xf: M4.id(), stack: [] }
+    let lamps: Vec<Lamp> = []
+    let solids: Vec<Solid> = []
+    let chairs: Vec<ChairObstacle> = []
+    let props: Vec<PropInst> = []
+    populate_meta(cells, mut lamps, mut solids, mut chairs, mut props)
+    let prefabs = build_prefabs(mut m)
 
     let mark = m.mark()
     piece_file_cabinet(mut m)
@@ -322,6 +329,8 @@ pub fn build_scene_meta(cells: Vec<u8>) -> Scene {
         lamps,
         solids,
         chairs,
+        prefabs,
+        props,
         static_part: Part { first: 0, count: 0 },
         cabinet,
         battery,
@@ -336,7 +345,7 @@ pub fn build_scene_meta(cells: Vec<u8>) -> Scene {
 
 /// Build one static chunk on demand into a fresh Mesh.
 pub fn build_static_chunk(cells: Vec<u8>, chunk_idx: u32) -> (Mesh, f32, f32) {
-    let m = Mesh { data: Vec.with_capacity<f32>(650000), xf: M4.id(), stack: [] }
+    let m = Mesh { data: Vec.with_capacity<f32>(32000), xf: M4.id(), stack: [] }
     let dummy_lamps: Vec<Lamp> = []
     let dummy_solids: Vec<Solid> = []
     let (z0, z1) = build_chunk_into(cells, chunk_idx, mut m, mut dummy_lamps, mut dummy_solids, false)
@@ -348,13 +357,17 @@ pub fn build_scene(cells: Vec<u8>) -> Scene {
     let m = Mesh.new()
     let lamps: Vec<Lamp> = []
     let solids: Vec<Solid> = []
+    let chairs: Vec<ChairObstacle> = []
+    let props: Vec<PropInst> = []
     let static_mark = m.mark()
     let ci: u32 = 0
     while ci < CHUNKS {
-        let _ = build_chunk_into(cells, ci, mut m, mut lamps, mut solids, true)
+        let _ = build_chunk_into(cells, ci, mut m, mut lamps, mut solids, false)
         ci += 1
     }
     let static_part = m.part_from(static_mark)
+    populate_meta(cells, mut lamps, mut solids, mut chairs, mut props)
+    let prefabs = build_prefabs(mut m)
 
     let mark = m.mark()
     piece_file_cabinet(mut m)
@@ -383,6 +396,9 @@ pub fn build_scene(cells: Vec<u8>) -> Scene {
         mesh: m,
         lamps,
         solids,
+        chairs,
+        prefabs,
+        props,
         static_part,
         cabinet,
         battery,

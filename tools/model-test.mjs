@@ -17,7 +17,7 @@ const assert = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); proces
 
 // ---- mesh ----------------------------------------------------------------------
 const meshFloats = e.ba_mesh_len(h);
-assert(meshFloats > 300000, `mesh floats ${meshFloats} (>300k expected)`);
+assert(meshFloats > 50000, `mesh floats ${meshFloats} (>50k expected)`);
 assert(meshFloats % 13 === 0, `mesh floats ${meshFloats} not a multiple of 13`);
 const verts = meshFloats / 13;
 const meshP = alloc(meshFloats);

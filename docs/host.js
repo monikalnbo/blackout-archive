@@ -464,13 +464,17 @@ function seen(m, lo, hi) {
 
 // GPU frame pacing: automatically scales DPR down if GPU work > 14.5 ms.
 const paceBusy = [];
-let paceFrames = 0, paceLate = 0, paceCalm = 0, paceWait = 20, paceIdleFrom = 0;
+let paceFrames = 0, paceLate = 0, paceCalm = 0, paceWait = 20, paceIdleFrom = 0, gpuInFlight = false;
 function paceTick(gap, gpuStart) {
-  device.queue.onSubmittedWorkDone().then(() => {
-    const n = performance.now(), ms = n - Math.max(gpuStart, paceIdleFrom);
-    paceIdleFrom = n;
-    if (paceBusy.length < 90) paceBusy.push(ms);
-  }, () => {});
+  if (!gpuInFlight) {
+    gpuInFlight = true;
+    device.queue.onSubmittedWorkDone().then(() => {
+      gpuInFlight = false;
+      const n = performance.now(), ms = n - Math.max(gpuStart, paceIdleFrom);
+      paceIdleFrom = n;
+      if (paceBusy.length < 90) paceBusy.push(ms);
+    }, () => { gpuInFlight = false; });
+  }
   if (gap > 250) { paceWait = 20; return; }
   if (paceWait > 0) { paceWait--; paceBusy.length = 0; return; }
   paceFrames++;

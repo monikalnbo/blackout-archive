@@ -159,6 +159,16 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     // ---- draws (slot 0 = static placeholder when static_part.count == 0) ----
     f.draw(w.scene.static_part, M4.id(), 1.0)
 
+    // Dynamically emit only prefab walls, shelves, and props within 14m of player.
+    let pi_p: u64 = 0
+    while pi_p < w.scene.props.len() {
+        let pr = w.scene.props[pi_p]
+        if sq_dist(w.px, w.pz, pr.x, pr.z) < 196.0 {
+            f.draw(w.scene.prefabs[pr.part_id.to_u64()], at3(pr.x, 0.0, pr.z).mul(M4.rot_y(pr.yaw)), 1.0)
+        }
+        pi_p += 1
+    }
+
     let i: u64 = 0
     while i < w.pickups.len() {
         let p = w.pickups[i]

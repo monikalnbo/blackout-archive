@@ -41,7 +41,7 @@ const step = (inp, dt = 1 / 60) => {
 
 // ---- mesh: one static+dynamic buffer, 13 floats/vertex ----------------------
 const meshFloats = e.ba_mesh_len(h);
-assert(meshFloats > 500000, `mesh floats ${meshFloats} (>500k expected)`);
+assert(meshFloats > 50000, `mesh floats ${meshFloats} (>50k expected)`);
 assert(meshFloats % 13 === 0, `mesh floats ${meshFloats} not a multiple of 13`);
 const meshP = alloc(meshFloats);
 e.ba_mesh(h, meshP, meshFloats);
