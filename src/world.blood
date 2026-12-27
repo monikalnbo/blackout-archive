@@ -151,7 +151,7 @@ pub fn World.new(seed: u64) -> World {
         j += 1
     }
     w.exit_yaw = w.open_yaw((w.exit_x / CELL).to_i64(), (w.exit_z / CELL).to_i64())
-    w.scene = build_scene(w.cells)
+    w.scene = build_scene_meta(w.cells)
     w
 }
 
@@ -244,12 +244,16 @@ priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
         }
         cz += 1
     }
+    let pcx = (x / CELL).to_i64()
+    let pcz = (z / CELL).to_i64()
     let i: u64 = 0
     while i < w.scene.solids.len() {
         let s = w.scene.solids[i]
-        let nx = clampf(x, s.x0, s.x1)
-        let nz = clampf(z, s.z0, s.z1)
-        if sq_dist(x, z, nx, nz) < r * r { return true }
+        if absf((s.cx - pcx).to_f32()) <= 1.5 && absf((s.cz - pcz).to_f32()) <= 1.5 {
+            let nx = clampf(x, s.x0, s.x1)
+            let nz = clampf(z, s.z0, s.z1)
+            if sq_dist(x, z, nx, nz) < r * r { return true }
+        }
         i += 1
     }
     false
@@ -347,14 +351,14 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     if mag > speed {
         let s = speed / mag
         let nx = w.px + vx * s * dt
-        if !w.blocked(nx, w.pz, 0.35) { w.px = nx }
+        if !w.blocked(nx, w.pz, 0.22) { w.px = nx }
         let nz = w.pz + vz * s * dt
-        if !w.blocked(w.px, nz, 0.35) { w.pz = nz }
+        if !w.blocked(w.px, nz, 0.22) { w.pz = nz }
     } else {
         let nx = w.px + vx * dt
-        if !w.blocked(nx, w.pz, 0.35) { w.px = nx }
+        if !w.blocked(nx, w.pz, 0.22) { w.px = nx }
         let nz = w.pz + vz * dt
-        if !w.blocked(w.px, nz, 0.35) { w.pz = nz }
+        if !w.blocked(w.px, nz, 0.22) { w.pz = nz }
     }
     if w.moving > 0.5 {
         w.bob = w.bob + dt * (if run { 11.0 } else { 8.0 })

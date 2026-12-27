@@ -105,7 +105,7 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     f.draws.clear()
     f.lights.clear()
 
-    let py = 1.62 + sinf(w.bob) * 0.045 * w.moving
+    let py = 1.46 + sinf(w.bob) * 0.040 * w.moving
     let eye = v3(w.px, py, w.pz)
     let cp = cosf(w.pitch)
     let fwd = v3(sinf(w.yaw) * cp, sinf(w.pitch), cosf(w.yaw) * cp)
@@ -116,7 +116,7 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     let alert_f = if w.alert { 1.0 } else { 0.0 }
 
     // ---- globals (64 floats) ----
-    push_vp(mut f.g, eye, w.yaw, w.pitch, w.aspect, 1.15, 0.08, 80.0)
+    push_vp(mut f.g, eye, w.yaw, w.pitch, w.aspect, 1.28, 0.06, 80.0)
     f.g.push(w.px)
     f.g.push(py)
     f.g.push(w.pz)
@@ -156,7 +156,7 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     // Torch shadow camera: same eye and facing, wider and shorter.
     push_vp(mut f.g, eye, w.yaw, w.pitch, 1.0, 1.9, 0.1, 40.0)
 
-    // ---- draws ----
+    // ---- draws (slot 0 = static placeholder when static_part.count == 0) ----
     f.draw(w.scene.static_part, M4.id(), 1.0)
 
     let i: u64 = 0

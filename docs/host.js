@@ -60,11 +60,14 @@ const ensure = (s, floats) => { if (floats > s.cap) { s.ptr = alloc(floats); s.c
 const inpS = scratch(9), globalsS = scratch(64), lightsS = scratch(96);
 const matsS = scratch(16 * 1024), drawsS = scratch(4 * 1024), eventsS = scratch(4 * 256);
 
-const meshFloats = e.ba_mesh_len(world);
-const meshS = scratch(meshFloats);
-e.ba_mesh(world, meshS.ptr, meshFloats);
-const meshData = view(meshS.ptr, meshFloats).slice(); // copy out of wasm
-const meshVerts = Math.floor(meshFloats / 13);
+// Dynamic parts only at startup (~8.5k verts); static chunks stream incrementally.
+const dynFloats = e.ba_dyn_len(world);
+const dynS = scratch(dynFloats);
+e.ba_dyn_mesh(world, dynS.ptr, dynFloats);
+const dynData = view(dynS.ptr, dynFloats).slice();
+const dynVerts = Math.floor(dynFloats / 13);
+e.blood_free?.(dynS.ptr, dynFloats * 4, 16);
+e.ba_mesh_drop(world);
 
 // ---- WebGPU setup -------------------------------------------------------------
 const adapter = await navigator.gpu.requestAdapter();
@@ -80,8 +83,30 @@ const format = navigator.gpu.getPreferredCanvasFormat();
 ctx.configure({ device, format, alphaMode: 'opaque' });
 
 const meshBuf = device.createBuffer({
-  size: meshData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-device.queue.writeBuffer(meshBuf, 0, meshData);
+  size: dynData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+device.queue.writeBuffer(meshBuf, 0, dynData);
+
+// Streamed static chunks: 1 chunk uploaded per frame, CPU memory reclaimed immediately.
+const TOTAL_CHUNKS = e.ba_chunk_count();
+const chunks = []; // { buf, verts, z0, z1 }
+const boundsS = scratch(2);
+function streamNextChunk() {
+  if (chunks.length >= TOTAL_CHUNKS) return;
+  const idx = chunks.length;
+  const floats = e.ba_chunk_build(world, idx, boundsS.ptr, 2);
+  const b = view(boundsS.ptr, 2);
+  const z0 = b[0], z1 = b[1];
+  const tmpPtr = alloc(floats);
+  e.ba_chunk_copy(world, tmpPtr, floats);
+  const data = view(tmpPtr, floats).slice();
+  e.blood_free?.(tmpPtr, floats * 4, 16);
+  e.ba_chunk_drop(world);
+  const buf = device.createBuffer({
+    size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(buf, 0, data);
+  chunks.push({ buf, verts: Math.floor(floats / 13), z0, z1 });
+}
+streamNextChunk(); // Chunk 0 (spawn area) ready on frame 1.
 
 // globals(64) + lights(96) in one uniform buffer, forwarded verbatim.
 const uniBuf = device.createBuffer({
@@ -167,6 +192,7 @@ try {
   texSampler = device.createSampler({
     magFilter: 'linear', minFilter: 'linear',
     addressModeU: 'repeat', addressModeV: 'repeat' });
+  e.blood_free?.(texScratch, texLen, 4);
 } catch (err) {
   msgEl.textContent = 'TEX ERR: ' + err;
   throw err;
@@ -377,12 +403,22 @@ function frameInner(now) {
   }
   device.queue.writeBuffer(modelBuf, 0, modelData.subarray(0, draws * 64));
 
+  streamNextChunk(); // Incrementally stream 1 static chunk per frame.
+  const pz = g[38];
   const enc = device.createCommandEncoder();
   const drawAll = (pass, modelBind) => {
+    // Draw visible static chunks within 22m of player Z (beyond fog = culled).
+    pass.setBindGroup(1, modelBind, [0]);
+    for (const ch of chunks) {
+      if (pz + 22 < ch.z0 || pz - 22 > ch.z1) continue;
+      pass.setVertexBuffer(0, ch.buf);
+      pass.draw(ch.verts, 1, 0, 0);
+    }
+    // Draw dynamic parts (cabinets, batteries, exit door, articulated monster).
     pass.setVertexBuffer(0, meshBuf);
-    for (let i = 0; i < draws; i++) {
+    for (let i = 1; i < draws; i++) {
       const first = drawList[i * 4] | 0, count = drawList[i * 4 + 1] | 0;
-      if (count <= 0 || first + count > meshVerts) continue;
+      if (count <= 0 || first + count > dynVerts) continue;
       pass.setBindGroup(1, modelBind, [i * MODEL_STRIDE]);
       pass.draw(count, 1, first, 0);
     }

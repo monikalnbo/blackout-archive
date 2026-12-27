@@ -12,6 +12,7 @@ namespace ba
 pub struct Root {
     world: World
     frame: Frame = Frame {}
+    chunk_mesh: Mesh = Mesh { data: [], xf: M4.id(), stack: [] }
 }
 
 priv fn copy_out(v: Vec<f32>, mut out: [f32]) -> u32 {
@@ -24,10 +25,14 @@ priv fn copy_out(v: Vec<f32>, mut out: [f32]) -> u32 {
 pub fn ba_new() -> u64 { std.hot.box_new<Root>(Root { world: World.new(0) }) }
 
 // Scene mesh vertex floats, so the page can size its buffer.
+// Builds monolithic scene on demand if only dynamic parts were built at startup.
 @export("ba_mesh_len")
 pub fn ba_mesh_len(h: u64) -> u32 {
     let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
     defer { std.hot.box_put<Root>(h, move r) }
+    if r.world.scene.static_part.count == 0u32 {
+        r.world.scene = build_scene(r.world.cells)
+    }
     r.world.scene.mesh.data.len().to_u32()
 }
 
@@ -36,6 +41,62 @@ pub fn ba_mesh(h: u64, mut out: [f32]) -> u32 {
     let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
     defer { std.hot.box_put<Root>(h, move r) }
     copy_out(r.world.scene.mesh.data, mut out)
+}
+
+// Dynamic parts only (fast startup when static chunks are streamed).
+@export("ba_dyn_len")
+pub fn ba_dyn_len(h: u64) -> u32 {
+    let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
+    defer { std.hot.box_put<Root>(h, move r) }
+    r.world.scene.mesh.data.len().to_u32()
+}
+
+@export("ba_dyn_mesh")
+pub fn ba_dyn_mesh(h: u64, mut out: [f32]) -> u32 {
+    let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
+    defer { std.hot.box_put<Root>(h, move r) }
+    copy_out(r.world.scene.mesh.data, mut out)
+}
+
+// Reclaim CPU mesh buffer after GPU upload.
+@export("ba_mesh_drop")
+pub fn ba_mesh_drop(h: u64) -> u32 {
+    let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
+    defer { std.hot.box_put<Root>(h, move r) }
+    r.world.scene.mesh.data = []
+    1u32
+}
+
+// Streamed static chunks: build 1 chunk -> copy -> drop CPU memory.
+@export("ba_chunk_count")
+pub fn ba_chunk_count() -> u32 { CHUNKS }
+
+@export("ba_chunk_build")
+pub fn ba_chunk_build(h: u64, idx: u32, mut bounds: [f32]) -> u32 {
+    let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
+    defer { std.hot.box_put<Root>(h, move r) }
+    let (m, z0, z1) = build_static_chunk(r.world.cells, idx)
+    r.chunk_mesh = m
+    if bounds.len() >= 2 {
+        bounds[0] = z0
+        bounds[1] = z1
+    }
+    r.chunk_mesh.data.len().to_u32()
+}
+
+@export("ba_chunk_copy")
+pub fn ba_chunk_copy(h: u64, mut out: [f32]) -> u32 {
+    let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
+    defer { std.hot.box_put<Root>(h, move r) }
+    copy_out(r.chunk_mesh.data, mut out)
+}
+
+@export("ba_chunk_drop")
+pub fn ba_chunk_drop(h: u64) -> u32 {
+    let .Some(r) = std.hot.try_box_take<Root>(h) else { return 0u32 }
+    defer { std.hot.box_put<Root>(h, move r) }
+    r.chunk_mesh.data = []
+    1u32
 }
 
 // One step: tick the game, build the frame, return the draw count.
