@@ -11,6 +11,13 @@
   #hud { position: fixed; inset: 0; pointer-events: none; }
   #files { position: absolute; top: 18px; left: 22px; font-size: 20px; letter-spacing: .2em;
     text-shadow: 0 0 8px #000; }
+  #goal { position: absolute; top: 48px; left: 22px; font-size: 13px; letter-spacing: .1em;
+    color: #c9a44c; opacity: .9; text-shadow: 0 0 8px #000; }
+  #mapWrap { position: absolute; top: 18px; right: 20px; padding: 8px;
+    background: rgba(6, 7, 10, .74); border: 1px solid rgba(201, 164, 76, .28); }
+  #minimap { display: block; width: 184px; height: 136px; }
+  #mapLegend { margin-top: 5px; font-size: 11px; letter-spacing: .06em; opacity: .75;
+    text-align: center; white-space: nowrap; }
   #batteryWrap { position: absolute; left: 22px; bottom: 22px; width: 180px; }
   #batteryLabel { font-size: 12px; letter-spacing: .3em; opacity: .8; margin-bottom: 5px; }
   #batteryBar { height: 6px; background: rgba(255,255,255,.14); }
@@ -36,6 +43,11 @@
 <canvas id="game" tabindex="0"></canvas>
 <div id="hud" class="hidden">
   <div id="files">档案 0 / 5</div>
+  <div id="goal">寻找发光琥珀色档案柜 · 绿色电池充能</div>
+  <div id="mapWrap">
+    <canvas id="minimap" width="184" height="136"></canvas>
+    <div id="mapLegend">橙: 档案 · 绿: 电池/出口 · M: 地图</div>
+  </div>
   <div id="batteryWrap"><div id="batteryLabel">手电</div><div id="batteryBar"><div id="batteryFill"></div></div></div>
   <div id="dot"></div>
   <div id="msg"></div>
@@ -45,7 +57,7 @@
   <div class="sub">BLACKOUT ARCHIVE</div>
   <p>凌晨两点，地下档案馆断电。你是夜班管理员，要找回散落在书架区的五份档案，带回出口。</p>
   <p>书架之间有什么东西在走。它听得见跑步声，也看得见手电光——光越闪，它离你越近。</p>
-  <div class="keys">W A S D 移动 · 鼠标环视 · Shift 跑（有声）<br>F 开关手电 · R 重新开始</div>
+  <div class="keys">W A S D 移动 · 鼠标环视 · Shift 跑（有声）<br>F 开关手电 · M 开关地图 · R 重新开始</div>
   <div class="go" id="go">点击进入</div>
 </div>
 <script type="module" src="host.js"></script>

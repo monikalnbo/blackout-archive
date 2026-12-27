@@ -27,6 +27,10 @@ const overlay = document.getElementById('overlay');
 const go = document.getElementById('go');
 const hud = document.getElementById('hud');
 const filesEl = document.getElementById('files');
+const goalEl = document.getElementById('goal');
+const mapWrap = document.getElementById('mapWrap');
+const minimap = document.getElementById('minimap');
+const mctx = minimap.getContext('2d');
 const batteryFill = document.getElementById('batteryFill');
 const msgEl = document.getElementById('msg');
 const canvas = document.getElementById('game');
@@ -59,6 +63,17 @@ const scratch = (floats) => ({ ptr: alloc(floats), cap: floats });
 const ensure = (s, floats) => { if (floats > s.cap) { s.ptr = alloc(floats); s.cap = floats; } };
 const inpS = scratch(9), globalsS = scratch(64), lightsS = scratch(96);
 const matsS = scratch(16 * 1024), drawsS = scratch(4 * 1024), eventsS = scratch(4 * 256);
+
+const mapS = scratch(1024), frameS = scratch(128);
+const mapN = e.ba_map(world, mapS.ptr, 1024);
+const mapRaw = view(mapS.ptr, mapN).slice();
+const MAP_W = mapRaw[0] | 0, MAP_H = mapRaw[1] | 0;
+const mapWalls = new Uint8Array(MAP_W * MAP_H);
+for (let i = 2; i + 1 < mapN; i += 2) {
+  const cx = mapRaw[i] | 0, cz = mapRaw[i + 1] | 0;
+  if (cx >= 0 && cz >= 0 && cx < MAP_W && cz < MAP_H) mapWalls[cz * MAP_W + cx] = 1;
+}
+e.blood_free?.(mapS.ptr, 1024 * 4, 16);
 
 // Dynamic parts only at startup (~8.5k verts); static chunks stream incrementally.
 const dynFloats = e.ba_dyn_len(world);
@@ -305,7 +320,7 @@ function playEvent(code, pan, vol, delay) {
 // ---- input --------------------------------------------------------------------
 const keys = {};
 const GAME_KEYS = new Set([
-  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyE', 'KeyR',
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyE', 'KeyM', 'KeyR',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
   'Space', 'ShiftLeft', 'ShiftRight',
 ]);
@@ -318,6 +333,7 @@ addEventListener('keydown', (ev) => {
   if (ev.repeat) return;
   if (ev.code === 'KeyF') torchEdge = 1;
   if (ev.code === 'KeyE') useEdge = 1;
+  if (ev.code === 'KeyM') mapWrap.classList.toggle('hidden');
   if (ev.code === 'KeyR') restartEdge = 1;
 });
 addEventListener('keyup', (ev) => { keys[ev.code] = false; });
@@ -344,10 +360,15 @@ canvas.addEventListener('click', () => {
 const MSG = ['', '它找到你了 —— 按 R 重新开始',
   '你带着五份档案走出了档案馆 —— 按 R 再来一局',
   '档案齐了，回出口（绿光处）', '手电没电了……找绿色电池'];
-let hudFiles = '', hudBattery = -1, hudMsg = null;
+let hudFiles = '', hudGoal = '', hudBattery = -1, hudMsg = null;
 function updateHud(g) {
-  const files = `${g[32] | 0} / ${g[33] | 0}`;
+  const f = g[32] | 0, tot = g[33] | 0;
+  const files = `${f} / ${tot}`;
   if (files !== hudFiles) { hudFiles = files; filesEl.textContent = `档案 ${files}`; }
+  const goal = f >= tot
+    ? '档案已集齐！前往绿色出口逃离'
+    : '寻找琥珀色发光档案柜 · 绿色电池充能';
+  if (goal !== hudGoal) { hudGoal = goal; goalEl.textContent = goal; }
   const battery = Math.round(Math.max(0, Math.min(100, g[34])));
   if (battery !== hudBattery) {
     hudBattery = battery;
@@ -356,6 +377,54 @@ function updateHud(g) {
   }
   const msg = document.body.dataset.gpuerr || document.body.dataset.shadererr || MSG[g[35] | 0] || '';
   if (msg !== hudMsg) { hudMsg = msg; msgEl.textContent = msg; }
+}
+
+function drawMinimap(g) {
+  if (mapWrap.classList.contains('hidden')) return;
+  const cw = minimap.width / MAP_W, ch = minimap.height / MAP_H;
+  mctx.fillStyle = '#07090d';
+  mctx.fillRect(0, 0, minimap.width, minimap.height);
+  for (let cz = 0; cz < MAP_H; cz++) {
+    for (let cx = 0; cx < MAP_W; cx++) {
+      mctx.fillStyle = mapWalls[cz * MAP_W + cx] ? '#1b202a' : '#0e1218';
+      mctx.fillRect(cx * cw, cz * ch, cw - 0.5, ch - 0.5);
+    }
+  }
+  const fn = e.ba_frame(world, frameS.ptr, 128);
+  const f = view(frameS.ptr, fn);
+  const sx = minimap.width / (MAP_W * 2), sz = minimap.height / (MAP_H * 2);
+  const pulse = 0.65 + 0.35 * Math.sin(g[24] * 4);
+  for (let i = 20; i + 3 < fn - 2; i += 4) {
+    if (f[i + 3] < 0.5) continue;
+    const x = f[i] * sx, z = f[i + 1] * sz;
+    if (f[i + 2] < 0.5) {
+      mctx.fillStyle = `rgba(255, 168, 48, ${pulse.toFixed(2)})`;
+      mctx.beginPath(); mctx.arc(x, z, 3.2, 0, Math.PI * 2); mctx.fill();
+    } else {
+      mctx.fillStyle = '#38d96c';
+      mctx.fillRect(x - 2, z - 2, 4, 4);
+    }
+  }
+  const ex = f[fn - 2] * sx, ez = f[fn - 1] * sz;
+  mctx.strokeStyle = g[32] >= g[33] ? '#4eff88' : '#2c8c4c';
+  mctx.lineWidth = 1.6;
+  mctx.strokeRect(ex - 4, ez - 4, 8, 8);
+  if (g[25] > 0.5 || g[43] > 0.45) {
+    mctx.fillStyle = `rgba(230, 45, 35, ${(0.5 + 0.5 * Math.sin(g[24] * 9)).toFixed(2)})`;
+    mctx.beginPath(); mctx.arc(g[41] * sx, g[42] * sz, 3.2, 0, Math.PI * 2); mctx.fill();
+  }
+  const px = g[36] * sx, pz = g[38] * sz, yaw = g[39];
+  mctx.save();
+  mctx.translate(px, pz);
+  mctx.rotate(-yaw + Math.PI);
+  mctx.fillStyle = '#f2ece0';
+  mctx.beginPath();
+  mctx.moveTo(0, -4.5);
+  mctx.lineTo(3.2, 3.5);
+  mctx.lineTo(-3.2, 3.5);
+  mctx.closePath();
+  mctx.fill();
+  mctx.restore();
 }
 
 // ---- main loop ------------------------------------------------------------------
@@ -453,6 +522,7 @@ function frameInner(now) {
   device.queue.submit([enc.finish()]);
 
   updateHud(g);
+  drawMinimap(g);
 
   // Audio: loop gains follow Blood; events play their PCM kind.
   if (AC) {
