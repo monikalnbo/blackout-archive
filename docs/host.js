@@ -239,14 +239,24 @@ function playEvent(code, pan, vol, delay) {
 
 // ---- input --------------------------------------------------------------------
 const keys = {};
+const GAME_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyE', 'KeyR',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'Space', 'ShiftLeft', 'ShiftRight',
+]);
 let lookDX = 0, lookDY = 0, torchEdge = 0, useEdge = 0, restartEdge = 0, playing = false;
 addEventListener('keydown', (ev) => {
+  if (playing && !ev.metaKey && !ev.ctrlKey && !ev.altKey && GAME_KEYS.has(ev.code)) {
+    ev.preventDefault();
+  }
   keys[ev.code] = true;
+  if (ev.repeat) return;
   if (ev.code === 'KeyF') torchEdge = 1;
   if (ev.code === 'KeyE') useEdge = 1;
   if (ev.code === 'KeyR') restartEdge = 1;
 });
 addEventListener('keyup', (ev) => { keys[ev.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 addEventListener('mousemove', (ev) => {
   if (document.pointerLockElement === canvas) { lookDX += ev.movementX; lookDY += ev.movementY; }
 });
@@ -255,10 +265,14 @@ overlay.addEventListener('click', () => {
   overlay.classList.add('hidden');
   hud.classList.remove('hidden');
   playing = true;
+  canvas.focus();
   canvas.requestPointerLock();
 });
 canvas.addEventListener('click', () => {
-  if (playing && document.pointerLockElement !== canvas) canvas.requestPointerLock();
+  if (playing && document.pointerLockElement !== canvas) {
+    canvas.focus();
+    canvas.requestPointerLock();
+  }
 });
 
 // ---- HUD ----------------------------------------------------------------------

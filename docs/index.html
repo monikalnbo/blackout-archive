@@ -7,7 +7,7 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
     font-family: "Noto Serif SC", "Songti SC", serif; color: #d8d2c4; }
-  canvas { display: block; width: 100%; height: 100%; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; }
   #hud { position: fixed; inset: 0; pointer-events: none; }
   #files { position: absolute; top: 18px; left: 22px; font-size: 20px; letter-spacing: .2em;
     text-shadow: 0 0 8px #000; }
@@ -33,7 +33,7 @@
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
+<canvas id="game" tabindex="0"></canvas>
 <div id="hud" class="hidden">
   <div id="files">档案 0 / 5</div>
   <div id="batteryWrap"><div id="batteryLabel">手电</div><div id="batteryBar"><div id="batteryFill"></div></div></div>
