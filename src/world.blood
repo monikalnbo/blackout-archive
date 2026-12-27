@@ -514,8 +514,16 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
                 let targets: Vec<Pickup> = []
                 let j: u64 = 0
                 while j < w.pickups.len() {
-                    if w.pickups[j].kind == 0 { targets.push(w.pickups[j]) }
+                    let pk = w.pickups[j]
+                    if pk.kind == 0 && sq_dist(pk.x, pk.z, w.exit_x, w.exit_z) > 36.0 { targets.push(pk) }
                     j += 1
+                }
+                if targets.len() == 0 {
+                    j = 0
+                    while j < w.pickups.len() {
+                        if w.pickups[j].kind == 0 { targets.push(w.pickups[j]) }
+                        j += 1
+                    }
                 }
                 if targets.len() > 0 {
                     let t = targets[w.patrol_i % targets.len()]
@@ -580,8 +588,18 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
                     w.smash_cd = 0.85
                     w.emit(SND_STING, w.pan_to(w.mx, w.mz), 0.25, 0.0)
                 } else {
-                    if !w.solid((nmx / CELL).to_i64(), (w.mz / CELL).to_i64()) { w.mx = nmx }
-                    if !w.solid((w.mx / CELL).to_i64(), (nmz / CELL).to_i64()) { w.mz = nmz }
+                    let exit_d2 = sq_dist(w.mx, w.mz, w.exit_x, w.exit_z)
+                    if !w.solid((nmx / CELL).to_i64(), (w.mz / CELL).to_i64()) {
+                        if sq_dist(nmx, w.mz, w.exit_x, w.exit_z) >= 10.24 || sq_dist(nmx, w.mz, w.exit_x, w.exit_z) > exit_d2 {
+                            w.mx = nmx
+                        }
+                    }
+                    let cur_exit_d2 = sq_dist(w.mx, w.mz, w.exit_x, w.exit_z)
+                    if !w.solid((w.mx / CELL).to_i64(), (nmz / CELL).to_i64()) {
+                        if sq_dist(w.mx, nmz, w.exit_x, w.exit_z) >= 10.24 || sq_dist(w.mx, nmz, w.exit_x, w.exit_z) > cur_exit_d2 {
+                            w.mz = nmz
+                        }
+                    }
                 }
             }
         }
