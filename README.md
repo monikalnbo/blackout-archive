@@ -7,10 +7,12 @@ drawn with WebGPU. The whole game — maze, player movement and collision,
 the thing that hunts you (BFS pathfinding over the stacks), flashlight
 battery, win/lose — compiles to one freestanding wasm module that imports
 nothing from the host. The page only feeds it input and draws its frame:
-instanced boxes, a flickering flashlight cone, fog, film grain, and
+a procedurally modeled archive (shelves, furniture, props, the thing), a flickering flashlight cone, fog, film grain, and
 synthesized audio (drone, heartbeat, footsteps). No assets.
 
 **Play:** https://monikalnbo.github.io/blackout-archive/
+
+![Archive corridor: shelves, file cabinet, battery, and it](docs/screenshot.png)
 (needs a WebGPU browser — current Chrome / Edge)
 
 ## Story
@@ -40,9 +42,20 @@ touches you, the run ends.
   simulation and monster AI; `root.blood` is the FFI surface
   (`ba_new` / `ba_step` / `ba_frame` / `ba_map`); `math.blood` is small
   f32 helpers. Blood toolchain pinned to 0.0.24 in `package.blood`.
-- `docs/host.js` — WebGPU host: instanced-cube renderer with a WGSL
-  flashlight/fog/grain shader, pointer-lock input, DOM HUD, WebAudio
-  synthesis. Frame/input layouts are documented at the top of the file.
+- `docs/models.js` — environment and prop modeling. A mesh builder with
+  box / cylinder / lathe / rod / ellipsoid / disc / torus primitives;
+  every piece modeled part by part (shelf uprights, boards, cornice
+  moulding, books and archive boxes; desk and chair, card catalog,
+  ladder, cart, radiator, wall clock, notice board, extinguisher,
+  hanging lamps, floor tiles, ceiling beams and pipes), furnishing kept
+  separate from modeling and deterministic; file cabinets, batteries,
+  the exit door and the monster are dynamic models. Materials (wood
+  grain, metal, paper, tile, book cloth, plaster) are procedural in the
+  shader — no textures.
+- `docs/host.js` — WebGPU host: real-mesh renderer with a WGSL
+  flashlight/fog/grain/procedural-material shader, pointer-lock input,
+  DOM HUD, WebAudio synthesis. Frame/input layouts are documented at
+  the top of the file.
 - `docs/blackout.wasm` — checked in so GitHub Pages serves the game
   without a build step. Rebuild with `./build.sh` (needs Blood 0.0.24
   and LLD).
@@ -51,9 +64,11 @@ touches you, the run ends.
   real input surface) to a file, asserting movement, collision, monster
   patrol, pickup and restart. CI builds the wasm from source and runs it.
 
-Inspired by the Blood + WebGPU route of
-[hell-house](https://github.com/nearbycoder/hell-house); story, map, code
-and audio here are original.
+The Blood + WebGPU route and the modeling approach (primitive meshes,
+furniture modeled piece by piece, furnishing separate from modeling,
+material system) were learned from studying
+[hell-house](https://github.com/nearbycoder/hell-house); story, map,
+models, code and audio here are original, no assets reused.
 
 ## License
 

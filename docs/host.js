@@ -1,4 +1,5 @@
 // Blackout Archive host: WebGPU renderer + input + synthesized audio.
+// Environment/props/monster are modeled in models.js (procedural mesh).
 // The game itself (maze, player, monster, battery, win/lose) lives in the
 // Blood wasm module; this file only feeds it input and draws its frame.
 //
@@ -10,6 +11,8 @@
 //                  then per pickup [x, z, kind(0 file/1 battery), active],
 //                  then exit [x, z].
 // Map: [width, height, wall_cx, wall_cz, ...], one cell = 2 metres.
+
+import { buildStatic, buildDynamic } from './models.js';
 
 const overlay = document.getElementById('overlay');
 const go = document.getElementById('go');
@@ -36,21 +39,9 @@ const mapN = e.ba_map(world, mapP, 1024);
 const map = view(mapP, mapN).slice();
 const MAP_W = map[0], MAP_H = map[1];
 
-// ---- static instances: walls, floor, ceiling -------------------------------
-// Instance: [x, y, z, sx, sy, sz, r, g, b, emissive]
-const statics = [];
-const hash = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
-for (let i = 2; i < mapN; i += 2) {
-  const cx = map[i], cz = map[i + 1];
-  const v = 0.82 + hash(cx, cz) * 0.36;
-  // Shelf block: dark wood-steel, slight per-cell variation.
-  statics.push([cx * 2 + 1, 1.6, cz * 2 + 1, 2, 3.2, 2, 0.16 * v, 0.13 * v, 0.10 * v, 0]);
-}
-statics.push([MAP_W, -0.1, MAP_H, MAP_W * 2, 0.2, MAP_H * 2, 0.10, 0.09, 0.08, 0]); // floor
-statics.push([MAP_W, 3.3, MAP_H, MAP_W * 2, 0.2, MAP_H * 2, 0.07, 0.07, 0.07, 0]); // ceiling
-
-const MAX_INST = statics.length + 64;
-const instData = new Float32Array(MAX_INST * 10);
+// ---- modeled static scene (shelves, furniture, architecture) -------------
+const staticScene = buildStatic(map, mapN);
+const DYN_CAP = 600000; // floats; dynamic pieces rebuilt per frame
 
 // ---- WebGPU setup -----------------------------------------------------------
 const adapter = await navigator.gpu.requestAdapter();
@@ -59,22 +50,10 @@ const ctx = canvas.getContext('webgpu');
 const format = navigator.gpu.getPreferredCanvasFormat();
 ctx.configure({ device, format, alphaMode: 'opaque' });
 
-// Unit cube, 36 verts: position + normal.
-const FACES = [
-  [[0, 0, 1], [-.5, -.5, .5], [.5, -.5, .5], [.5, .5, .5], [-.5, .5, .5]],
-  [[0, 0, -1], [.5, -.5, -.5], [-.5, -.5, -.5], [-.5, .5, -.5], [.5, .5, -.5]],
-  [[1, 0, 0], [.5, -.5, .5], [.5, -.5, -.5], [.5, .5, -.5], [.5, .5, .5]],
-  [[-1, 0, 0], [-.5, -.5, -.5], [-.5, -.5, .5], [-.5, .5, .5], [-.5, .5, -.5]],
-  [[0, 1, 0], [-.5, .5, .5], [.5, .5, .5], [.5, .5, -.5], [-.5, .5, -.5]],
-  [[0, -1, 0], [-.5, -.5, -.5], [.5, -.5, -.5], [.5, -.5, .5], [-.5, -.5, .5]],
-];
-const cube = [];
-for (const [n, a, b, c, d] of FACES) for (const v of [a, b, c, a, c, d]) cube.push(...v, ...n);
-const cubeBuf = device.createBuffer({ size: cube.length * 4, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
-new Float32Array(cubeBuf.getMappedRange()).set(cube);
-cubeBuf.unmap();
 
-const instBuf = device.createBuffer({ size: instData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+const staticBuf = device.createBuffer({ size: staticScene.data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+device.queue.writeBuffer(staticBuf, 0, staticScene.data);
+const dynBuf = device.createBuffer({ size: DYN_CAP * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
 const uniBuf = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 let depthTex = null;
 
@@ -94,19 +73,20 @@ struct VSOut {
   @location(2) color: vec3<f32>,
   @location(3) emissive: f32,
   @location(4) ndc: vec2<f32>,
+  @location(5) mat: f32,
 };
 
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
-      @location(2) ipos: vec3<f32>, @location(3) iscale: vec3<f32>,
-      @location(4) icolor: vec4<f32>) -> VSOut {
+      @location(2) color: vec3<f32>, @location(3) emissive: f32,
+      @location(4) mat: f32) -> VSOut {
   var out: VSOut;
-  let world = ipos + pos * iscale;
-  out.world = world;
+  out.world = pos;
   out.normal = normal;
-  out.color = icolor.rgb;
-  out.emissive = icolor.a;
-  out.clip = u.view_proj * vec4<f32>(world, 1.0);
+  out.color = color;
+  out.emissive = emissive;
+  out.mat = mat;
+  out.clip = u.view_proj * vec4<f32>(pos, 1.0);
   out.ndc = out.clip.xy / out.clip.w;
   return out;
 }
@@ -122,6 +102,24 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
   let dir = to_frag / max(dist, 0.001);
   let n = normalize(in.normal);
 
+  // Procedural materials (ids from models.js): grain / tile / paper / cloth.
+  var base = in.color;
+  let grain = hash(floor(in.world.xz * 24.0) + floor(in.world.yy * 24.0));
+  if (in.mat > 0.5 && in.mat < 1.5) {          // wood grain
+    base *= 0.82 + 0.30 * fract(sin((in.world.x + in.world.z) * 22.0 + in.world.y * 3.0) * 0.5 + 0.5);
+    base *= 0.92 + grain * 0.16;
+  } else if (in.mat > 1.5 && in.mat < 2.5) {   // brushed metal
+    base *= 0.90 + grain * 0.20;
+  } else if (in.mat > 2.5 && in.mat < 3.5) {   // paper fibre
+    base *= 0.90 + grain * 0.18;
+  } else if (in.mat > 3.5 && in.mat < 4.5) {   // floor tile wear
+    base *= 0.78 + hash(floor(in.world.xz * 6.0)) * 0.40;
+  } else if (in.mat > 4.5 && in.mat < 5.5) {   // book cloth weave
+    base *= 0.88 + 0.12 * sin(in.world.y * 160.0) * sin((in.world.x + in.world.z) * 160.0);
+  } else if (in.mat > 5.5) {                   // plaster / stone
+    base *= 0.82 + hash(floor(in.world.xz * 9.0) + floor(in.world.yy * 9.0)) * 0.36;
+  }
+
   var light = vec3<f32>(0.012, 0.013, 0.018); // near-black ambient
   if (u.cam.w > 0.5) {
     let cone = smoothstep(0.72, 0.94, dot(dir, normalize(u.torch_dir.xyz)));
@@ -129,7 +127,7 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
     let diffuse = max(dot(n, -dir), 0.0) * 0.85 + 0.15;
     light += vec3<f32>(1.0, 0.86, 0.62) * cone * atten * diffuse * 2.6 * u.torch_dir.w;
   }
-  var col = in.color * light + in.color * in.emissive;
+  var col = base * light + base * in.emissive;
   col *= exp(-dist * 0.045); // darkness eats distance
 
   // Vignette + film grain; red creep when it has your scent.
@@ -149,13 +147,12 @@ const pipeline = device.createRenderPipeline({
   vertex: {
     module: shader, entryPoint: 'vs',
     buffers: [
-      { arrayStride: 24, attributes: [
+      { arrayStride: 44, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' },
-        { shaderLocation: 1, offset: 12, format: 'float32x3' }] },
-      { arrayStride: 40, stepMode: 'instance', attributes: [
-        { shaderLocation: 2, offset: 0, format: 'float32x3' },
-        { shaderLocation: 3, offset: 12, format: 'float32x3' },
-        { shaderLocation: 4, offset: 24, format: 'float32x4' }] },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' },
+        { shaderLocation: 3, offset: 36, format: 'float32' },
+        { shaderLocation: 4, offset: 40, format: 'float32' }] },
     ],
   },
   fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] },
@@ -171,7 +168,7 @@ const bind = device.createBindGroup({
 function viewProj(eye, yaw, pitch, aspect) {
   const f = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
   const r = [Math.cos(yaw), 0, -Math.sin(yaw)];
-  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  const u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
   const near = 0.08, far = 80, t = 1 / Math.tan(1.15 / 2);
   const m = new Float32Array(16);
   // view rows dotted into projection (column-major out)
@@ -183,7 +180,9 @@ function viewProj(eye, yaw, pitch, aspect) {
     m[12 + row] = d * scales[row];
   }
   m[14] += (far * near) / (near - far);
-  m[11] = -1;
+  // w row: w = f . (p - eye)
+  m[3] = f[0]; m[7] = f[1]; m[11] = f[2];
+  m[15] = -(f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2]);
   return { m, f };
 }
 
@@ -277,37 +276,9 @@ function frame(now) {
   const [px, py, pz, yaw, pitch, battery, files, total, state, flicker,
          mdist, mx, mz, mvx, mvz, time, torch, alert, bob, moving] = f;
 
-  // instances
-  let count = 0;
-  const push = (x, y, z, sx, sy, sz, r, g, b, em) => {
-    instData.set([x, y, z, sx, sy, sz, r, g, b, em], count * 10); count++;
-  };
-  for (const s of statics) push(...s);
-  for (let i = 20; i + 3 < n - 2; i += 4) {
-    const [x, z, kind, active] = [f[i], f[i + 1], f[i + 2], f[i + 3]];
-    if (!active) continue;
-    if (kind === 0) {
-      push(x, 0.75, z, 1.25, 1.5, 0.62, 0.13, 0.14, 0.15, 0);
-      push(x, 1.12, z, 0.95, 0.16, 0.68, 1.0, 0.62, 0.18, 0.55 + 0.3 * Math.sin(time * 3 + x));
-    } else {
-      push(x, 0.32, z, 0.26, 0.64, 0.26, 0.2, 0.9, 0.35, 0.5);
-    }
-  }
-  const exitX = f[n - 2], exitZ = f[n - 1];
+  // modeled dynamic pieces: file cabinets, batteries, exit door, monster
+  const dyn = buildDynamic(f, n);
   const done = files >= total;
-  push(exitX, 1.3, exitZ, 1.7, 2.6, 0.24, 0.10, 0.16, 0.12, done ? 0.25 : 0.03);
-  push(exitX, 2.78, exitZ, 1.1, 0.3, 0.28, 0.2, 1.0, 0.45, done ? 1.4 : 0.45);
-  // the thing: tall, near-black, red eyes, swaying
-  const sway = Math.sin(time * 1.7) * 0.06;
-  const pxn = -mvz, pzn = mvx;
-  push(mx + sway * pxn, 1.35, mz + sway * pzn, 0.82, 2.7, 0.82, 0.015, 0.015, 0.02, 0);
-  push(mx + sway * pxn, 2.92, mz + sway * pzn, 0.46, 0.5, 0.46, 0.02, 0.02, 0.025, 0);
-  for (const s of [-1, 1]) {
-    push(mx + mvx * 0.26 + pxn * 0.11 * s + sway * pxn, 2.98,
-         mz + mvz * 0.26 + pzn * 0.11 * s + sway * pzn,
-         0.07, 0.07, 0.07, 1.0, 0.05, 0.03, 2.2);
-    push(mx + pxn * 0.55 * s, 1.15, mz + pzn * 0.55 * s, 0.16, 2.3, 0.16, 0.015, 0.015, 0.02, 0);
-  }
 
   const aspect = canvas.width / canvas.height;
   const { m, f: fwd3 } = viewProj([px, py, pz], yaw, pitch, aspect);
@@ -317,7 +288,7 @@ function frame(now) {
   uni.set([fwd3[0], fwd3[1], fwd3[2], flicker], 20);
   uni.set([time, alert, state, aspect], 24);
   device.queue.writeBuffer(uniBuf, 0, uni);
-  device.queue.writeBuffer(instBuf, 0, instData, 0, count * 10);
+  device.queue.writeBuffer(dynBuf, 0, dyn.data);
 
   const enc = device.createCommandEncoder();
   const pass = enc.beginRenderPass({
@@ -328,9 +299,10 @@ function frame(now) {
   });
   pass.setPipeline(pipeline);
   pass.setBindGroup(0, bind);
-  pass.setVertexBuffer(0, cubeBuf);
-  pass.setVertexBuffer(1, instBuf);
-  pass.draw(36, count);
+  pass.setVertexBuffer(0, staticBuf);
+  pass.draw(staticScene.count);
+  pass.setVertexBuffer(0, dynBuf);
+  pass.draw(dyn.count);
   pass.end();
   device.queue.submit([enc.finish()]);
 
@@ -366,3 +338,10 @@ function frame(now) {
   }
 }
 requestAnimationFrame(frame);
+
+// ?shot: skip the overlay (headless screenshot / smoke check)
+if (new URLSearchParams(location.search).has('shot')) {
+  overlay.classList.add('hidden');
+  hud.classList.remove('hidden');
+  playing = true;
+}
