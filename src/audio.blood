@@ -1,0 +1,324 @@
+namespace ba
+
+// Stereo PCM audio synthesizer written in Blood.
+// Mirrors the full sound design from commit 8c987c3:
+//   - continuous beds: low drone, room air, fluorescent hum (flash-linked),
+//     monster breath (dread-linked);
+//   - 16-voice one-shot pool: tones (sine/triangle/saw/square with pitch slide)
+//     and filtered noise bursts (lowpass/bandpass/highpass with sweep), stereo pan;
+//   - soft-clipping master limiter.
+// The JS host only pulls finished stereo Float32 samples and hands them to WebAudio.
+
+const MAX_VOICES: u64 = 16
+
+const WK_NONE: u32 = 0
+const WK_SINE: u32 = 1
+const WK_TRI: u32 = 2
+const WK_SAW: u32 = 3
+const WK_SQUARE: u32 = 4
+const WK_BURST_LP: u32 = 5
+const WK_BURST_BP: u32 = 6
+const WK_BURST_HP: u32 = 7
+
+@derive(Copy)
+pub struct Voice {
+    kind: u32 = 0
+    delay: f32 = 0.0
+    age: f32 = 0.0
+    dur: f32 = 0.2
+    freq: f32 = 220.0
+    slide: f32 = 0.0
+    vol: f32 = 0.08
+    pan: f32 = 0.0
+    phase: f32 = 0.0
+    lp: f32 = 0.0
+    bp_lo: f32 = 0.0
+    q: f32 = 0.8
+}
+
+pub struct AudioState {
+    voices: Vec<Voice> = []
+    rng: Rng32 = Rng32 { s: 135792468u32 }
+    t: f32 = 0.0
+    p_d1: f32 = 0.0
+    p_d2: f32 = 0.0
+    p_d3: f32 = 0.0
+    p_d4: f32 = 0.0
+    p_h1: f32 = 0.0
+    p_h2: f32 = 0.0
+    p_h3: f32 = 0.0
+    hum_lp: f32 = 0.0
+    brown: f32 = 0.0
+    air_lp: f32 = 0.0
+    air_hp: f32 = 0.0
+    br_lp: f32 = 0.0
+    br_hp: f32 = 0.0
+    hum_env: f32 = 0.0
+    breath_env: f32 = 0.0
+    drone_env: f32 = 0.045
+    heart_cd: f32 = 0.6
+    low_batt_cd: f32 = 0.0
+    drip_cd: f32 = 6.0
+    clang_cd: f32 = 16.0
+    step_side: f32 = 1.0
+}
+
+pub fn AudioState.new() -> AudioState {
+    let vs: Vec<Voice> = []
+    for _ in 0u64..MAX_VOICES { vs.push(Voice {}) }
+    AudioState { voices: vs }
+}
+
+pub fn AudioState.reset(mut a: AudioState) {
+    for i in 0u64..MAX_VOICES { a.voices[i] = Voice {} }
+    a.heart_cd = 0.6
+    a.low_batt_cd = 0.0
+    a.drip_cd = 6.0
+    a.clang_cd = 16.0
+}
+
+priv fn AudioState.spawn(mut a: AudioState, v: Voice) {
+    // Reuse a free slot; otherwise steal the oldest active voice.
+    let best: u64 = 0
+    let best_score: f32 = -1.0
+    for i in 0u64..MAX_VOICES {
+        let cur = a.voices[i]
+        if cur.kind == WK_NONE {
+            a.voices[i] = v
+            return
+        }
+        let s = cur.age / maxf(cur.dur, 0.01)
+        if s > best_score {
+            best_score = s
+            best = i
+        }
+    }
+    a.voices[best] = v
+}
+
+priv fn AudioState.tone(mut a: AudioState, kind: u32, freq: f32, dur: f32, vol: f32, slide: f32, pan: f32, delay: f32) {
+    a.spawn(Voice { kind, freq, dur, vol, slide, pan: clampf(pan, -0.9, 0.9), delay })
+}
+priv fn AudioState.burst(mut a: AudioState, kind: u32, freq: f32, dur: f32, vol: f32, q: f32, sweep: f32, pan: f32, delay: f32) {
+    a.spawn(Voice { kind, freq, dur, vol, q, slide: sweep, pan: clampf(pan, -0.9, 0.9), delay })
+}
+priv fn AudioState.thump(mut a: AudioState, vol: f32, freq: f32, delay: f32) {
+    a.tone(WK_SINE, freq, 0.16, vol, 38.0 - freq, 0.0, delay)
+}
+priv fn AudioState.blip(mut a: AudioState, freq: f32, dur: f32, vol: f32, delay: f32) {
+    a.tone(WK_TRI, freq, dur, vol, 0.0, 0.0, delay)
+}
+
+// ---- gameplay sound cues (called straight from World.tick) ------------------
+
+pub fn AudioState.on_file(mut a: AudioState) {
+    a.burst(WK_BURST_BP, 2600.0, 0.35, 0.16, 0.7, -1400.0, 0.0, 0.0)
+    a.burst(WK_BURST_BP, 3800.0, 0.22, 0.10, 0.7, 0.0, 0.0, 0.09)
+    a.blip(880.0, 0.18, 0.06, 0.05)
+    a.blip(1320.0, 0.28, 0.045, 0.14)
+}
+pub fn AudioState.on_battery(mut a: AudioState) {
+    a.burst(WK_BURST_HP, 2400.0, 0.04, 0.16, 0.8, 0.0, 0.0, 0.0)
+    a.tone(WK_TRI, 520.0, 0.22, 0.08, 420.0, 0.0, 0.05)
+}
+pub fn AudioState.on_torch(mut a: AudioState, on: bool) {
+    a.burst(WK_BURST_HP, 3000.0, 0.035, 0.18, 0.8, 0.0, 0.0, 0.0)
+    a.tone(WK_SQUARE, if on { 1900.0 } else { 1300.0 }, 0.05, 0.035, 0.0, 0.0, 0.0)
+}
+pub fn AudioState.on_alert(mut a: AudioState) {
+    a.tone(WK_SAW, 98.0, 0.9, 0.16, 55.0, 0.0, 0.0)
+    a.tone(WK_SAW, 104.0, 0.9, 0.13, 58.0, 0.0, 0.0)
+    a.burst(WK_BURST_BP, 700.0, 0.7, 0.12, 2.0, 900.0, 0.0, 0.0)
+}
+pub fn AudioState.on_caught(mut a: AudioState) {
+    a.burst(WK_BURST_LP, 900.0, 0.5, 0.34, 0.8, -600.0, 0.0, 0.0)
+    a.tone(WK_SAW, 220.0, 0.8, 0.18, -160.0, 0.0, 0.0)
+    a.thump(0.5, 90.0, 0.0)
+    a.thump(0.4, 64.0, 0.16)
+}
+pub fn AudioState.on_win(mut a: AudioState) {
+    a.blip(523.0, 0.55, 0.07, 0.0)
+    a.blip(659.0, 0.55, 0.07, 0.16)
+    a.blip(784.0, 0.55, 0.07, 0.32)
+    a.blip(1046.0, 0.55, 0.07, 0.50)
+}
+pub fn AudioState.on_step(mut a: AudioState, run: bool) {
+    a.step_side = -a.step_side
+    a.burst(WK_BURST_LP, if run { 700.0 } else { 520.0 }, if run { 0.10 } else { 0.13 }, if run { 0.20 } else { 0.11 }, 0.8, 0.0, a.step_side * 0.18, 0.0)
+    a.thump(if run { 0.11 } else { 0.05 }, 68.0, 0.0)
+}
+
+/// Advance ambient timers (heartbeat, low-battery beep, water drips, distant clangs).
+pub fn AudioState.tick_ambient(mut a: AudioState, dt: f32, state: u32, mdist: f32, battery: f32, torch: bool, playing: bool) {
+    if !playing { return }
+    let dread = sat(1.0 - mdist / 14.0)
+    if state != 0 { return }
+    a.heart_cd -= dt
+    if a.heart_cd <= 0.0 {
+        a.heart_cd = 1.15 - dread * 0.72
+        if mdist < 14.0 {
+            a.thump(0.06 + dread * 0.30, 58.0, 0.0)
+            a.thump(0.04 + dread * 0.20, 50.0, 0.17)
+        }
+    }
+    a.low_batt_cd -= dt
+    if battery < 20.0 && battery > 0.0 && torch && a.low_batt_cd <= 0.0 {
+        a.low_batt_cd = 4.2
+        a.blip(1560.0, 0.09, 0.04, 0.0)
+        a.blip(1560.0, 0.09, 0.04, 0.14)
+    }
+    a.drip_cd -= dt
+    if a.drip_cd <= 0.0 {
+        a.drip_cd = 5.0 + a.rng.next() * 9.0
+        let p = a.rng.range(-0.7, 0.7)
+        let fq = 1150.0 + a.rng.next() * 500.0
+        a.tone(WK_SINE, fq, 0.16, 0.045, -650.0, p, 0.0)
+        a.tone(WK_SINE, 880.0, 0.22, 0.018, -420.0, p, 0.28)
+    }
+    a.clang_cd -= dt
+    if a.clang_cd <= 0.0 {
+        a.clang_cd = 17.0 + a.rng.next() * 24.0
+        let p = a.rng.range(-0.8, 0.8)
+        let fqs: [f32; 4] = [317.0, 523.0, 891.0, 1244.0]
+        for i in 0u64..4u64 { a.tone(WK_TRI, fqs[i], 1.4, 0.018, 0.0, p, 0.0) }
+        a.burst(WK_BURST_BP, 2400.0, 0.08, 0.05, 3.0, 0.0, p, 0.0)
+    }
+}
+
+priv fn wave(kind: u32, ph: f32) -> f32 {
+    if kind == WK_SINE { return sinf(ph * TAU) }
+    if kind == WK_TRI {
+        let t = ph - floorf(ph)
+        return if t < 0.25 { t * 4.0 } else if t < 0.75 { 2.0 - t * 4.0 } else { t * 4.0 - 4.0 }
+    }
+    if kind == WK_SAW {
+        let t = ph - floorf(ph)
+        return t * 2.0 - 1.0
+    }
+    if kind == WK_SQUARE {
+        let t = ph - floorf(ph)
+        return if t < 0.5 { 1.0 } else { -1.0 }
+    }
+    0.0
+}
+priv fn wrap_phase(p: f32) -> f32 {
+    let r = p - floorf(p)
+    if r < 0.0 { r + 1.0 } else { r }
+}
+
+/// Fill stereo PCM output buffers directly from Blood. Returns frames written.
+pub fn AudioState.render(
+    mut a: AudioState,
+    mut out_l: [f32],
+    mut out_r: [f32],
+    sample_rate: f32,
+    playing: bool,
+    state: u32,
+    mdist: f32,
+    flash: f32
+) -> u32 {
+    let n = if out_l.len() < out_r.len() { out_l.len() } else { out_r.len() }
+    if !playing || sample_rate < 8000.0 {
+        for i in 0u64..n { out_l[i] = 0.0; out_r[i] = 0.0 }
+        return n.to_u32()
+    }
+    let inv_sr = 1.0 / sample_rate
+    let dread = sat(1.0 - mdist / 14.0)
+    let tgt_drone = 0.045 + dread * 0.065
+    let tgt_hum = flash * 0.085
+    let tgt_breath = if state == 0 { dread * dread * 0.14 } else { 0.0 }
+    let env_k = minf(1.0, inv_sr * 12.0)
+    let hum_k = minf(1.0, inv_sr * 60.0)
+    let hum_lp_a = clampf(TAU * 900.0 * inv_sr, 0.01, 0.5)
+
+    for i in 0u64..n {
+        a.t += inv_sr
+        a.drone_env += (tgt_drone - a.drone_env) * env_k
+        a.hum_env += (tgt_hum - a.hum_env) * hum_k
+        a.breath_env += (tgt_breath - a.breath_env) * env_k
+
+        // White + brown noise bed
+        let white = a.rng.signed()
+        a.brown = (a.brown + 0.02 * white) / 1.02
+        let noise = white * 0.55 + a.brown * 2.4
+
+        // Low drone (54, 54.6, 108.3, 27 Hz + slow 0.07 Hz swell)
+        a.p_d1 = wrap_phase(a.p_d1 + 54.0 * inv_sr)
+        a.p_d2 = wrap_phase(a.p_d2 + 54.6 * inv_sr)
+        a.p_d3 = wrap_phase(a.p_d3 + 108.3 * inv_sr)
+        a.p_d4 = wrap_phase(a.p_d4 + 27.0 * inv_sr)
+        let swell = 1.0 + 0.30 * sinf(a.t * 0.07 * TAU)
+        let drone = (sinf(a.p_d1 * TAU) + sinf(a.p_d2 * TAU) * 0.8 + sinf(a.p_d3 * TAU) * 0.22 + sinf(a.p_d4 * TAU) * 0.6) * a.drone_env * swell * 0.38
+
+        // Room air: gently modulated bandpass noise
+        let air_fc = 420.0 + 160.0 * sinf(a.t * 0.11 * TAU)
+        let air_a = clampf(TAU * air_fc * inv_sr, 0.01, 0.45)
+        a.air_lp += (noise - a.air_lp) * air_a
+        a.air_hp += (a.air_lp - a.air_hp) * (air_a * 0.35)
+        let air = (a.air_lp - a.air_hp) * 0.045
+
+        // Fluorescent hum tied to emergency flash
+        a.p_h1 = wrap_phase(a.p_h1 + 100.0 * inv_sr)
+        a.p_h2 = wrap_phase(a.p_h2 + 200.0 * inv_sr)
+        a.p_h3 = wrap_phase(a.p_h3 + 300.0 * inv_sr)
+        let hum_raw = (a.p_h1 * 2.0 - 1.0) + (a.p_h2 * 2.0 - 1.0) * 0.45 + (a.p_h3 * 2.0 - 1.0) * 0.16
+        a.hum_lp += (hum_raw - a.hum_lp) * hum_lp_a
+        let hum = a.hum_lp * a.hum_env
+
+        // Monster breath scaled by proximity
+        let br_fc = 520.0 + 190.0 * sinf(a.t * 0.42 * TAU)
+        let br_a = clampf(TAU * br_fc * inv_sr, 0.01, 0.5)
+        a.br_lp += (noise - a.br_lp) * br_a
+        a.br_hp += (a.br_lp - a.br_hp) * (br_a * 0.55)
+        let breath = (a.br_lp - a.br_hp) * a.breath_env
+
+        let l = drone + air + hum + breath
+        let r = l
+
+        // Active one-shot voices
+        for vi in 0u64..MAX_VOICES {
+            let v = a.voices[vi]
+            if v.kind == WK_NONE { continue }
+            if v.delay > 0.0 {
+                v.delay -= inv_sr
+                a.voices[vi] = v
+                continue
+            }
+            if v.age >= v.dur {
+                v.kind = WK_NONE
+                a.voices[vi] = v
+                continue
+            }
+            let u = v.age / maxf(v.dur, 0.001)
+            let env = expf(-u * 5.2) * (1.0 - u)
+            let fq = maxf(25.0, v.freq + v.slide * u)
+            let s: f32 = 0.0
+            if v.kind <= WK_SQUARE {
+                v.phase = wrap_phase(v.phase + fq * inv_sr)
+                s = wave(v.kind, v.phase)
+            } else {
+                let fa = clampf(TAU * fq * inv_sr, 0.005, 0.72)
+                v.lp += (noise - v.lp) * fa
+                if v.kind == WK_BURST_LP {
+                    s = v.lp
+                } else if v.kind == WK_BURST_BP {
+                    v.bp_lo += (v.lp - v.bp_lo) * (fa * 0.42)
+                    s = v.lp - v.bp_lo
+                } else {
+                    s = noise - v.lp
+                }
+            }
+            let sig = s * v.vol * env
+            let lg = 1.0 - maxf(0.0, v.pan)
+            let rg = 1.0 - maxf(0.0, -v.pan)
+            l += sig * lg
+            r += sig * rg
+            v.age += inv_sr
+            a.voices[vi] = v
+        }
+
+        out_l[i] = soft_clip(l * 1.15)
+        out_r[i] = soft_clip(r * 1.15)
+    }
+    n.to_u32()
+}

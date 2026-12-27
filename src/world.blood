@@ -13,6 +13,7 @@ priv const MAP_TEXT: str = "#######################\n#P....#.......#......F#\n#.
 pub struct Pickup {
     x: f32 = 0.0
     z: f32 = 0.0
+    yaw: f32 = 0.0
     kind: u32 = 0
     active: bool = true
 }
@@ -26,6 +27,7 @@ pub struct World {
     pitch: f32 = 0.0
     bob: f32 = 0.0
     moving: f32 = 0.0
+    last_step_phase: i64 = 0
     battery: f32 = 100.0
     torch: bool = true
     files: u32 = 0
@@ -33,31 +35,44 @@ pub struct World {
     state: u32 = 0
     time: f32 = 0.0
     flicker: f32 = 1.0
+    flicker_sm: f32 = 1.0
+    flash: f32 = 0.0
     rng: u64 = 88172645463325252
     mx: f32 = 27.0
     mz: f32 = 31.0
     mvx: f32 = 0.0
     mvz: f32 = 1.0
     alert: bool = false
+    last_alert: bool = false
     path: Vec<i64> = []
     path_i: u64 = 0
     repath: f32 = 0.0
     patrol_i: u64 = 0
     exit_x: f32 = 43.0
     exit_z: f32 = 31.0
+    exit_yaw: f32 = 0.0
     start_px: f32 = 3.0
     start_pz: f32 = 3.0
     start_mx: f32 = 27.0
     start_mz: f32 = 31.0
+    // Built once in Blood (hell-house architecture)
+    mesh: Mesh
+    parts: Parts
+    lamps: Vec<Lamp> = []
+    props: u32 = 0
+    audio: AudioState
 }
 
 pub fn cell_center(c: i64) -> f32 { c.to_f32() * CELL + CELL * 0.5 }
 
-pub fn World.new(seed: u64) -> World {
-    let w = World {}
-    if seed != 0 { w.rng = seed }
+priv fn World.parse_map(mut w: World) {
+    w.cells.clear()
+    w.pickups.clear()
+    w.total_files = 0
     let cx: i64 = 0
     let cz: i64 = 0
+    let exit_cx: i64 = 21
+    let exit_cz: i64 = 15
     let i: u64 = 0
     while i < MAP_TEXT.len() {
         let b = MAP_TEXT.byte(i)
@@ -82,42 +97,73 @@ pub fn World.new(seed: u64) -> World {
                     w.start_mx = x
                     w.start_mz = z
                 } else if b == 70 {
-                    w.pickups.push(Pickup { x, z, kind: 0, active: true })
+                    w.pickups.push(Pickup { x, z, yaw: 0.0, kind: 0, active: true })
                     w.total_files += 1
                 } else if b == 66 {
-                    w.pickups.push(Pickup { x, z, kind: 1, active: true })
+                    w.pickups.push(Pickup { x, z, yaw: 0.0, kind: 1, active: true })
                 } else if b == 69 {
                     w.exit_x = x
                     w.exit_z = z
+                    exit_cx = cx
+                    exit_cz = cz
                 }
             }
             cx += 1
         }
         i += 1
     }
+    // Anchor file cabinets and exit door to face cleanly into their adjacent corridor.
+    for pi in 0u64..w.pickups.len() {
+        let p = w.pickups[pi]
+        let pcx = (p.x / CELL).to_i64()
+        let pcz = (p.z / CELL).to_i64()
+        p.yaw = pick_facing_yaw(w.cells, MAP_W, MAP_H, pcx, pcz)
+        w.pickups[pi] = p
+    }
+    w.exit_yaw = pick_facing_yaw(w.cells, MAP_W, MAP_H, exit_cx, exit_cz)
+}
+
+pub fn World.new(seed: u64) -> World {
+    let w = World { mesh: Mesh.new(), parts: Parts {}, audio: AudioState.new() }
+    if seed != 0 { w.rng = seed }
+    w.parse_map()
+    let assets = build_archive(w.cells, MAP_W, MAP_H)
+    w.mesh = assets.mesh
+    w.parts = assets.parts
+    w.lamps = assets.lamps
+    w.props = assets.props
     w
 }
 
 pub fn World.reset(mut w: World, seed: u64) {
-    let fresh = World.new(seed)
-    w.pickups = fresh.pickups
-    w.px = fresh.px
-    w.pz = fresh.pz
+    // Reuse the already-built mesh/parts/lamps — only reset simulation state!
+    w.parse_map()
+    w.px = w.start_px
+    w.pz = w.start_pz
     w.yaw = 1.5707963
     w.pitch = 0.0
+    w.bob = 0.0
+    w.moving = 0.0
+    w.last_step_phase = 0
     w.battery = 100.0
     w.torch = true
     w.files = 0
     w.state = 0
     w.time = 0.0
     w.flicker = 1.0
-    w.mx = fresh.mx
-    w.mz = fresh.mz
+    w.flicker_sm = 1.0
+    w.flash = 0.0
+    w.mx = w.start_mx
+    w.mz = w.start_mz
+    w.mvx = 0.0
+    w.mvz = 1.0
     w.alert = false
+    w.last_alert = false
     w.path = []
     w.path_i = 0
     w.repath = 0.0
     w.patrol_i = 0
+    w.audio.reset()
     if seed != 0 { w.rng = seed }
 }
 
@@ -135,8 +181,7 @@ priv fn World.solid(w: World, cx: i64, cz: i64) -> bool {
     w.cells[(cz * MAP_W + cx).to_u64()] == 1
 }
 
-/// Circle (x,z,r) against wall cells. Axis-separated movement calls this
-/// per axis so the player slides along shelves instead of sticking.
+/// Circle (x,z,r) against wall cells. Axis-separated movement slides cleanly.
 priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
     let x0 = ((x - r) / CELL).to_i64()
     let x1 = ((x + r) / CELL).to_i64()
@@ -159,7 +204,6 @@ priv fn World.blocked(w: World, x: f32, z: f32, r: f32) -> bool {
 }
 
 /// Breadth-first path over floor cells from (sx,sz) to (tx,tz).
-/// Fills w.path with cell indices, start excluded, target included.
 priv fn World.find_path(mut w: World, sx: i64, sz: i64, tx: i64, tz: i64) {
     w.path = []
     w.path_i = 0
@@ -224,10 +268,13 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
 
     w.yaw = w.yaw + inp[2] * 0.0022
     w.pitch = clampf(w.pitch - inp[3] * 0.0022, -1.2, 1.2)
-    if inp[5] > 0.5 && w.battery > 0.0 { w.torch = !w.torch }
+    if inp[5] > 0.5 && w.battery > 0.0 {
+        w.torch = !w.torch
+        if dt > 0.0 { w.audio.on_torch(w.torch) }
+    }
 
     let run = inp[4] > 0.5
-    let speed = if run { 5.4 } else { 3.2 }
+    let speed: f32 = if run { 5.4 } else { 3.2 }
     let fx = sinf(w.yaw)
     let fz = cosf(w.yaw)
     let rx = cosf(w.yaw)
@@ -248,14 +295,24 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         let nz = w.pz + vz * dt
         if !w.blocked(w.px, nz, 0.35) { w.pz = nz }
     }
-    if w.moving > 0.5 { w.bob = w.bob + dt * (if run { 11.0 } else { 8.0 }) }
+    if w.moving > 0.5 {
+        w.bob = w.bob + dt * (if run { 11.0 } else { 8.0 })
+        let step_phase = floorf(w.bob / PI).to_i64()
+        if step_phase != w.last_step_phase {
+            w.last_step_phase = step_phase
+            if dt > 0.0 { w.audio.on_step(run) }
+        }
+    }
 
     if w.torch {
         w.battery = maxf(0.0, w.battery - dt * 0.45)
-        if w.battery <= 0.0 { w.torch = false }
+        if w.battery <= 0.0 {
+            w.torch = false
+            w.audio.on_torch(false)
+        }
     }
 
-    // Pickups: walk over a file or a battery to take it.
+    // Pickups
     let i: u64 = 0
     while i < w.pickups.len() {
         let p = w.pickups[i]
@@ -264,19 +321,23 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
             w.pickups[i] = p
             if p.kind == 0 {
                 w.files += 1
+                w.audio.on_file()
             } else {
                 w.battery = minf(100.0, w.battery + 55.0)
+                w.audio.on_battery()
             }
         }
         i += 1
     }
 
-    // The thing in the stacks. It hears running and sees torchlight;
-    // otherwise it patrols the file shelves.
+    // Monster AI: hears running and sees torchlight; otherwise patrols file shelves.
     let mdist = sqrtf(dist2(w.px, w.pz, w.mx, w.mz))
-    let hear = if run && w.moving > 0.5 { 15.0 } else { 8.0 }
-    let see = if w.torch { 11.0 } else { 5.0 }
+    let hear: f32 = if run && w.moving > 0.5 { 15.0 } else { 8.0 }
+    let see: f32 = if w.torch { 11.0 } else { 5.0 }
     w.alert = mdist < hear || mdist < see
+    if w.alert && !w.last_alert { w.audio.on_alert() }
+    w.last_alert = w.alert
+
     w.repath = w.repath - dt
     if w.repath <= 0.0 {
         w.repath = 0.45
@@ -298,7 +359,7 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
             }
         }
     }
-    let mspeed = if w.alert { 3.55 } else { 1.7 }
+    let mspeed: f32 = if w.alert { 3.55 } else { 1.7 }
     if w.path_i < w.path.len() {
         let cell = w.path[w.path_i]
         let tx = cell_center(cell % MAP_W)
@@ -316,7 +377,7 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
         }
     }
 
-    // Torch flicker: the closer it is, the worse the light behaves.
+    // Torch flicker (smoothed & floored in Blood so it stutters, not blacks out)
     let dread = clampf(1.0 - mdist / 14.0, 0.0, 1.0)
     let r = w.rand()
     if r < dread * dread * 0.55 {
@@ -324,11 +385,19 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     } else {
         w.flicker = 1.0 - dread * 0.25 * w.rand()
     }
+    let flicker_tgt = maxf(w.flicker, 0.30)
+    w.flicker_sm += (flicker_tgt - w.flicker_sm) * minf(1.0, dt * 26.0)
+    w.flash = flash_at(w.time)
 
+    // Win / lose
     if mdist < 0.95 {
         w.state = 1
+        w.audio.on_caught()
     } else if w.files >= w.total_files && dist2(w.px, w.pz, w.exit_x, w.exit_z) < 2.56 {
         w.state = 2
+        w.audio.on_win()
     }
+
+    w.audio.tick_ambient(dt, w.state, mdist, w.battery, w.torch, dt > 0.0)
     w.state
 }

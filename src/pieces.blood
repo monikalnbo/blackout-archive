@@ -1,0 +1,418 @@
+namespace ba
+
+// Layer 2a: Furniture, props, and reusable dynamic item pieces.
+// Modeled after hell-house's src/pieces.blood. Every piece is modeled in local
+// space facing +Z and built once into the shared Mesh buffer.
+
+// ---- lifted albedo palette (matches commit 8c987c3) -------------------------
+pub const C_SHELF_WOOD: V3 = V3 { x: 0.40, y: 0.28, z: 0.17 }
+pub const C_SHELF_DARK: V3 = V3 { x: 0.27, y: 0.19, z: 0.12 }
+pub const C_STEEL: V3 = V3 { x: 0.34, y: 0.37, z: 0.40 }
+pub const C_STEEL_DARK: V3 = V3 { x: 0.21, y: 0.23, z: 0.26 }
+pub const C_BRASS: V3 = V3 { x: 0.62, y: 0.46, z: 0.20 }
+pub const C_IRON: V3 = V3 { x: 0.15, y: 0.15, z: 0.17 }
+pub const C_PAPER: V3 = V3 { x: 0.78, y: 0.74, z: 0.64 }
+pub const C_LABEL: V3 = V3 { x: 0.68, y: 0.64, z: 0.54 }
+pub const C_FLOOR_A: V3 = V3 { x: 0.30, y: 0.28, z: 0.26 }
+pub const C_FLOOR_B: V3 = V3 { x: 0.20, y: 0.20, z: 0.19 }
+pub const C_CEILING: V3 = V3 { x: 0.24, y: 0.24, z: 0.22 }
+pub const C_BEAM: V3 = V3 { x: 0.18, y: 0.16, z: 0.14 }
+pub const C_CRATE: V3 = V3 { x: 0.46, y: 0.35, z: 0.22 }
+pub const C_RED: V3 = V3 { x: 0.55, y: 0.11, z: 0.08 }
+pub const C_GREEN: V3 = V3 { x: 0.14, y: 0.42, z: 0.20 }
+pub const C_AMBER: V3 = V3 { x: 1.0, y: 0.62, z: 0.18 }
+pub const C_BATT_BODY: V3 = V3 { x: 0.16, y: 0.42, z: 0.20 }
+pub const C_BATT_GLOW: V3 = V3 { x: 0.20, y: 0.90, z: 0.35 }
+pub const C_EXIT_DOOR: V3 = V3 { x: 0.14, y: 0.20, z: 0.16 }
+pub const C_EXIT_RECESS: V3 = V3 { x: 0.10, y: 0.15, z: 0.12 }
+pub const C_EXIT_PANEL: V3 = V3 { x: 0.16, y: 0.23, z: 0.18 }
+pub const C_EXIT_GLASS: V3 = V3 { x: 0.35, y: 0.50, z: 0.40 }
+pub const C_EXIT_SIGN: V3 = V3 { x: 0.20, y: 1.0, z: 0.45 }
+pub const C_EXIT_INK: V3 = V3 { x: 0.02, y: 0.10, z: 0.04 }
+pub const C_BULB: V3 = V3 { x: 1.0, y: 0.85, z: 0.60 }
+pub const C_DESK_BULB: V3 = V3 { x: 1.0, y: 0.82, z: 0.55 }
+pub const C_LAMP_SHADE: V3 = V3 { x: 0.16, y: 0.27, z: 0.21 }
+pub const C_CORK: V3 = V3 { x: 0.30, y: 0.24, z: 0.16 }
+
+priv fn book_color(i: u64) -> V3 {
+    match i % 8 {
+        0 => v3(0.38, 0.16, 0.12)
+        1 => v3(0.14, 0.24, 0.20)
+        2 => v3(0.16, 0.20, 0.34)
+        3 => v3(0.42, 0.33, 0.18)
+        4 => v3(0.30, 0.24, 0.30)
+        5 => v3(0.24, 0.30, 0.14)
+        6 => v3(0.48, 0.40, 0.28)
+        _ => v3(0.20, 0.16, 0.14)
+    }
+}
+priv fn box_color(i: u64) -> V3 {
+    match i % 4 {
+        0 => v3(0.45, 0.38, 0.26)
+        1 => v3(0.38, 0.36, 0.30)
+        2 => v3(0.30, 0.34, 0.28)
+        _ => v3(0.40, 0.30, 0.22)
+    }
+}
+
+// ---- static furniture pieces ------------------------------------------------
+
+pub fn shelf_face(mut m: Mesh, cx: f32, cz: f32, yaw: f32, seed: f32) {
+    let was = m.stand(v3(cx, 0.0, cz), yaw)
+    // open_back=true skips only -Z (against wall core); underside -Y stays visible.
+    m.box_r(v3(-0.94, 1.55, 0.86), v3(0.10, 3.1, 0.26), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    m.box_r(v3(0.94, 1.55, 0.86), v3(0.10, 3.1, 0.26), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    m.box_r(v3(0.0, 3.08, 0.86), v3(2.0, 0.12, 0.30), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    m.box_r(v3(0.0, 3.18, 0.88), v3(2.08, 0.08, 0.36), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    m.box_r(v3(0.0, 3.25, 0.86), v3(2.0, 0.07, 0.30), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    m.box_r(v3(0.0, 0.09, 0.88), v3(2.0, 0.18, 0.32), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    m.box_r(v3(0.0, 1.55, 0.74), v3(1.84, 3.0, 0.04), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+    let levels: [f32; 4] = [0.20, 0.90, 1.60, 2.30]
+    for li in 0u64..4u64 {
+        let base_y = levels[li]
+        let lf = li.to_f32()
+        m.box_r(v3(0.0, base_y, 0.87), v3(1.84, 0.05, 0.26), C_SHELF_WOOD, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+        if hash3(seed, lf, 1.0) < 0.42 {
+            let x: f32 = -0.86
+            let bi: f32 = 0.0
+            while x < 0.66 {
+                let w = 0.42 + hash3(seed + bi, lf, 2.0) * 0.16
+                let col = box_color((hash3(seed + bi, lf, 3.0) * 4.0).to_u64())
+                let h = 0.48 + hash3(seed + bi, lf, 4.0) * 0.12
+                m.box_r(v3(x + w * 0.5, base_y + 0.03 + h * 0.5, 0.87), v3(w - 0.02, h, 0.22), col, 0.0, 0.0, 0.0, 0.0, MAT_PAPER, true)
+                m.box_r(v3(x + w * 0.5, base_y + 0.03 + h - 0.025, 0.90), v3(w, 0.05, 0.24), C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_PAPER, true)
+                m.box_r(v3(x + w * 0.5, base_y + 0.34, 0.99), v3(w * 0.55, 0.15, 0.012), C_LABEL, 0.0, 0.0, 0.0, 0.0, MAT_PAPER, true)
+                x += w + 0.015
+                bi += 1.0
+            }
+        } else {
+            let x: f32 = -0.86
+            let bi: f32 = 0.0
+            while x < 0.62 {
+                let r = hash3(seed + bi * 3.0, lf, 5.0)
+                if r > 0.90 {
+                    for s_idx in 0u64..3u64 {
+                        let col = book_color((hash3(seed + bi + s_idx.to_f32(), lf, 6.0) * 8.0).to_u64())
+                        m.box_r(v3(x + 0.17, base_y + 0.07 + s_idx.to_f32() * 0.085, 0.87), v3(0.34, 0.08, 0.24), col, 0.0, 0.0, 0.0, 0.0, MAT_CLOTH, true)
+                    }
+                    x += 0.38
+                    bi += 1.0
+                    continue
+                }
+                let w = 0.26 + hash3(seed + bi, lf, 7.0) * 0.18
+                let h = 0.46 + hash3(seed + bi, lf, 8.0) * 0.16
+                let col = book_color((hash3(seed + bi, lf, 9.0) * 8.0).to_u64())
+                m.box_r(v3(x + w * 0.5, base_y + 0.03 + h * 0.5, 0.87), v3(w, h, 0.20), col, 0.0, 0.0, 0.0, 0.0, MAT_CLOTH, true)
+                if hash3(seed + bi, lf, 11.0) < 0.55 {
+                    m.box_r(v3(x + w * 0.5, base_y + 0.03 + h * 0.80, 0.975), v3(w * 0.92, 0.02, 0.012), C_BRASS, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+                }
+                x += w + 0.012
+                bi += 1.0
+            }
+            let lean_col = book_color((hash3(seed, lf, 10.0) * 8.0).to_u64())
+            m.box_r(v3(0.78, base_y + 0.27, 0.87), v3(0.09, 0.54, 0.20), lean_col, 0.0, 0.0, 0.18, 0.0, MAT_CLOTH, true)
+        }
+    }
+    m.back(was)
+}
+
+priv fn draw_crate_one(mut m: Mesh, x: f32, y: f32, z: f32, yaw: f32, seed: f32) {
+    let was = m.stand(v3(x, y, z), yaw)
+    m.box(v3(0.0, 0.26, 0.0), v3(0.62, 0.52, 0.62), C_CRATE, 0.0, MAT_WOOD)
+    let ys: [f32; 3] = [0.06, 0.26, 0.46]
+    for i in 0u64..3u64 {
+        let yy = ys[i]
+        m.box(v3(0.0, yy, 0.315), v3(0.66, 0.09, 0.03), C_SHELF_WOOD, 0.0, MAT_WOOD)
+        m.box(v3(0.0, yy, -0.315), v3(0.66, 0.09, 0.03), C_SHELF_WOOD, 0.0, MAT_WOOD)
+        m.box(v3(0.315, yy, 0.0), v3(0.03, 0.09, 0.66), C_SHELF_WOOD, 0.0, MAT_WOOD)
+        m.box(v3(-0.315, yy, 0.0), v3(0.03, 0.09, 0.66), C_SHELF_WOOD, 0.0, MAT_WOOD)
+    }
+    m.box_r(v3(0.0, 0.26, 0.32), v3(0.30, 0.16, 0.012), C_LABEL, 0.0, 0.0, (hash2(seed, y) - 0.5) * 0.2, 0.0, MAT_PAPER, false)
+    m.back(was)
+}
+
+pub fn crate_prop(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32, stacked: bool) {
+    draw_crate_one(mut m, x, 0.0, z, yaw, seed)
+    if stacked { draw_crate_one(mut m, x, 0.54, z, yaw + 0.35, seed) }
+}
+
+pub fn desk_and_chair(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32, mut lamps: Vec<Lamp>) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    m.box(v3(0.0, 0.76, 0.0), v3(1.5, 0.06, 0.75), C_SHELF_WOOD, 0.0, MAT_WOOD)
+    m.box(v3(0.0, 0.72, 0.0), v3(1.42, 0.04, 0.68), C_SHELF_DARK, 0.0, MAT_WOOD)
+    let leg_prof: [f32; 10] = [0.045, 0.0, 0.03, 0.18, 0.05, 0.38, 0.032, 0.58, 0.045, 0.73]
+    let signs: [f32; 2] = [-1.0, 1.0]
+    for si in 0u64..2u64 {
+        for sj in 0u64..2u64 {
+            m.lathe(v3(signs[si] * 0.68, 0.0, signs[sj] * 0.30), leg_prof, 14, 1.0, 1.0, 0.0, 0.0, 0.0, C_SHELF_DARK, 0.0, MAT_WOOD)
+        }
+    }
+    m.box(v3(-0.48, 0.40, 0.0), v3(0.44, 0.62, 0.64), C_STEEL, 0.0, MAT_METAL)
+    for i in 0u64..3u64 {
+        let yy = 0.20 + i.to_f32() * 0.20
+        m.box(v3(-0.48, yy, 0.335), v3(0.38, 0.16, 0.02), C_STEEL_DARK, 0.0, MAT_METAL)
+        m.rod(v3(-0.56, yy, 0.36), v3(-0.40, yy, 0.36), 0.012, 0.012, 10, C_BRASS, 0.0, MAT_METAL)
+    }
+    m.box_r(v3(0.18, 0.80, 0.05), v3(0.42, 0.015, 0.30), C_PAPER, 0.18, 0.0, 0.0, 0.0, MAT_PAPER, false)
+    m.box_r(v3(0.20, 0.815, 0.04), v3(0.40, 0.012, 0.28), C_PAPER, -0.07, 0.0, 0.0, 0.0, MAT_PAPER, false)
+    m.box_r(v3(-0.05, 0.82, -0.18), v3(0.34, 0.07, 0.26), book_color(0), 0.30, 0.0, 0.0, 0.0, MAT_CLOTH, false)
+    m.cyl(v3(0.48, 0.83, -0.16), 0.035, 0.035, 0.09, 12, C_IRON, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    m.cyl(v3(0.62, 0.81, 0.18), 0.11, 0.11, 0.04, 12, C_IRON, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    m.rod(v3(0.62, 0.83, 0.18), v3(0.55, 1.18, 0.10), 0.016, 0.016, 10, C_IRON, 0.0, MAT_METAL)
+    let shade_prof: [f32; 8] = [0.02, 0.10, 0.05, 0.06, 0.13, -0.02, 0.15, -0.06]
+    m.lathe(v3(0.50, 1.16, 0.07), shade_prof, 14, 1.0, 1.0, 0.0, 0.5, 0.0, C_GREEN, 0.0, MAT_METAL)
+    let desk_lit = hash2(seed, 31.0) < 0.45
+    m.ellipsoid(v3(0.47, 1.10, 0.08), 0.035, 0.045, 0.035, 10, 7, 0.0, 0.0, 0.0, C_DESK_BULB, if desk_lit { 1.1 } else { 0.02 }, MAT_PLAIN)
+    if desk_lit {
+        let lp = v3(x, 0.0, z).add(rot_euler(v3(0.47, 1.08, 0.08), yaw, 0.0, 0.0))
+        lamps.push(Lamp { x: lp.x, y: lp.y, z: lp.z, kind: 1 })
+    }
+    let cw = m.stand(v3(0.15, 0.0, 0.78), PI + 0.4)
+    m.box(v3(0.0, 0.47, 0.0), v3(0.46, 0.05, 0.44), C_SHELF_WOOD, 0.0, MAT_WOOD)
+    for si in 0u64..2u64 {
+        for sj in 0u64..2u64 {
+            m.cyl(v3(signs[si] * 0.19, 0.23, signs[sj] * 0.18), 0.024, 0.024, 0.46, 10, C_SHELF_DARK, 0.0, 0.0, 0.0, 0.0, MAT_WOOD, true)
+        }
+    }
+    m.box(v3(-0.19, 0.78, -0.20), v3(0.045, 0.66, 0.045), C_SHELF_DARK, 0.0, MAT_WOOD)
+    m.box(v3(0.19, 0.78, -0.20), v3(0.045, 0.66, 0.045), C_SHELF_DARK, 0.0, MAT_WOOD)
+    m.box(v3(0.0, 1.06, -0.20), v3(0.42, 0.11, 0.035), C_SHELF_WOOD, 0.0, MAT_WOOD)
+    m.box(v3(0.0, 0.84, -0.20), v3(0.38, 0.07, 0.03), C_SHELF_WOOD, 0.0, MAT_WOOD)
+    m.back(cw)
+    m.back(was)
+}
+
+pub fn card_catalog(mut m: Mesh, x: f32, z: f32, yaw: f32) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    m.box(v3(0.0, 0.72, 0.0), v3(1.30, 1.34, 0.48), C_SHELF_WOOD, 0.0, MAT_WOOD)
+    m.box(v3(0.0, 1.42, 0.0), v3(1.38, 0.06, 0.54), C_SHELF_DARK, 0.0, MAT_WOOD)
+    m.box(v3(0.0, 0.04, 0.0), v3(1.34, 0.08, 0.52), C_SHELF_DARK, 0.0, MAT_WOOD)
+    for r in 0u64..6u64 {
+        for c_idx in 0u64..5u64 {
+            let lx = -0.50 + c_idx.to_f32() * 0.25
+            let ly = 0.20 + r.to_f32() * 0.205
+            m.box(v3(lx, ly, 0.245), v3(0.225, 0.18, 0.02), C_SHELF_DARK, 0.0, MAT_WOOD)
+            m.box(v3(lx, ly + 0.035, 0.26), v3(0.13, 0.055, 0.012), C_BRASS, 0.0, MAT_METAL)
+            m.box(v3(lx, ly + 0.035, 0.268), v3(0.11, 0.04, 0.006), C_LABEL, 0.0, MAT_PAPER)
+            m.torus(v3(lx, ly - 0.045, 0.265), 0.028, 0.007, 10, 5, 0.0, 0.4, 0.0, C_BRASS, 0.0, MAT_METAL)
+        }
+    }
+    m.back(was)
+}
+
+pub fn ladder(mut m: Mesh, x: f32, z: f32, yaw: f32) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    m.rod(v3(-0.24, 0.0, 0.55), v3(-0.24, 2.9, 0.02), 0.032, 0.032, 10, C_SHELF_WOOD, 0.0, MAT_WOOD)
+    m.rod(v3(0.24, 0.0, 0.55), v3(0.24, 2.9, 0.02), 0.032, 0.032, 10, C_SHELF_WOOD, 0.0, MAT_WOOD)
+    for i in 0u64..9u64 {
+        let t = i.to_f32() / 8.0
+        let y = 0.28 + t * 2.45
+        let zz = 0.55 - t * 0.48
+        m.rod(v3(-0.24, y, zz), v3(0.24, y, zz), 0.022, 0.022, 10, C_SHELF_DARK, 0.0, MAT_WOOD)
+    }
+    m.torus(v3(-0.24, 2.94, 0.0), 0.06, 0.014, 14, 6, PI * 0.5, 0.0, 0.0, C_IRON, 0.0, MAT_METAL)
+    m.torus(v3(0.24, 2.94, 0.0), 0.06, 0.014, 14, 6, PI * 0.5, 0.0, 0.0, C_IRON, 0.0, MAT_METAL)
+    m.back(was)
+}
+
+pub fn cart(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    let ys: [f32; 2] = [0.28, 0.82]
+    for yi in 0u64..2u64 {
+        let ly = ys[yi]
+        m.box(v3(0.0, ly, 0.0), v3(0.95, 0.04, 0.55), C_STEEL, 0.0, MAT_METAL)
+        m.box(v3(0.0, ly + 0.07, 0.27), v3(0.95, 0.10, 0.025), C_STEEL_DARK, 0.0, MAT_METAL)
+        m.box(v3(0.0, ly + 0.07, -0.27), v3(0.95, 0.10, 0.025), C_STEEL_DARK, 0.0, MAT_METAL)
+    }
+    let signs: [f32; 2] = [-1.0, 1.0]
+    for si in 0u64..2u64 {
+        for sj in 0u64..2u64 {
+            let sx = signs[si]
+            let sz = signs[sj]
+            m.cyl(v3(sx * 0.43, 0.55, sz * 0.23), 0.02, 0.02, 0.85, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+            m.torus(v3(sx * 0.43, 0.09, sz * 0.23), 0.085, 0.028, 14, 6, PI * 0.5, 0.0, 0.0, C_IRON, 0.0, MAT_METAL)
+        }
+    }
+    m.rod(v3(-0.55, 0.95, -0.23), v3(-0.55, 0.95, 0.23), 0.018, 0.018, 10, C_STEEL_DARK, 0.0, MAT_METAL)
+    let bx: f32 = -0.38
+    for i in 0u64..6u64 {
+        let w = 0.06 + hash2(seed + i.to_f32(), 1.0) * 0.05
+        m.box(v3(bx + w * 0.5, 1.02, 0.0), v3(w, 0.36, 0.26), book_color(i), 0.0, MAT_CLOTH)
+        bx += w + 0.01
+    }
+    m.box(v3(0.15, 0.42, 0.0), v3(0.5, 0.24, 0.38), box_color(0), 0.0, MAT_PAPER)
+    m.back(was)
+}
+
+pub fn radiator(mut m: Mesh, x: f32, z: f32, yaw: f32) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    for i in 0u64..9u64 {
+        let lx = -0.56 + i.to_f32() * 0.14
+        m.cyl(v3(lx, 0.45, 0.0), 0.055, 0.055, 0.72, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+        m.cyl(v3(lx, 0.83, 0.0), 0.055, 0.055, 0.06, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+        m.cyl(v3(lx, 0.07, 0.0), 0.055, 0.055, 0.06, 10, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    }
+    m.rod(v3(-0.68, 0.78, 0.0), v3(0.68, 0.78, 0.0), 0.035, 0.035, 10, C_STEEL_DARK, 0.0, MAT_METAL)
+    m.rod(v3(-0.68, 0.12, 0.0), v3(0.68, 0.12, 0.0), 0.035, 0.035, 10, C_STEEL_DARK, 0.0, MAT_METAL)
+    m.cyl(v3(0.78, 0.30, 0.0), 0.03, 0.03, 0.6, 10, C_STEEL, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    m.torus(v3(0.78, 0.66, 0.0), 0.09, 0.016, 14, 6, 0.0, PI * 0.5, 0.0, C_RED, 0.0, MAT_METAL)
+    m.back(was)
+}
+
+pub fn wall_clock(mut m: Mesh, x: f32, z: f32, yaw: f32) {
+    let was = m.stand(v3(x, 2.35, z), yaw)
+    m.cyl(v3(0.0, 0.0, 0.0), 0.34, 0.34, 0.07, 24, C_SHELF_DARK, 0.0, PI * 0.5, 0.0, 0.0, MAT_WOOD, true)
+    m.disc(v3(0.0, 0.0, 0.04), 0.30, 20, 0.0, 0.0, 0.0, C_PAPER, 0.0, MAT_PAPER)
+    for i in 0u64..12u64 {
+        let a = i.to_f32() / 12.0 * TAU
+        let h: f32 = if i % 3 == 0 { 0.055 } else { 0.03 }
+        m.box_r(v3(sinf(a) * 0.25, cosf(a) * 0.25, 0.045), v3(0.018, h, 0.008), C_IRON, 0.0, 0.0, -a, 0.0, MAT_PLAIN, false)
+    }
+    m.box_r(v3(0.045, 0.07, 0.05), v3(0.02, 0.17, 0.008), C_IRON, 0.0, 0.0, -0.9, 0.0, MAT_PLAIN, false)
+    m.box_r(v3(-0.07, 0.03, 0.05), v3(0.014, 0.24, 0.008), C_IRON, 0.0, 0.0, 1.25, 0.0, MAT_PLAIN, false)
+    m.cyl(v3(0.0, 0.0, 0.055), 0.02, 0.02, 0.02, 12, C_BRASS, 0.0, PI * 0.5, 0.0, 0.0, MAT_METAL, true)
+    m.back(was)
+}
+
+pub fn notice_board(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let was = m.stand(v3(x, 1.75, z), yaw)
+    m.box(v3(0.0, 0.0, 0.0), v3(1.15, 0.85, 0.05), C_SHELF_DARK, 0.0, MAT_WOOD)
+    m.box(v3(0.0, 0.0, 0.03), v3(1.03, 0.73, 0.02), C_CORK, 0.0, MAT_CLOTH)
+    for i in 0u64..7u64 {
+        let lx = -0.38 + (i % 3).to_f32() * 0.36 + (hash2(seed + i.to_f32(), 2.0) - 0.5) * 0.06
+        let ly = 0.18 - (i / 3).to_f32() * 0.34
+        m.box_r(v3(lx, ly, 0.05), v3(0.24, 0.30, 0.008), C_PAPER, 0.0, 0.0, (hash2(seed + i.to_f32(), 3.0) - 0.5) * 0.16, 0.0, MAT_PAPER, false)
+        m.ellipsoid(v3(lx, ly + 0.13, 0.06), 0.014, 0.014, 0.014, 8, 5, 0.0, 0.0, 0.0, C_RED, 0.0, MAT_PLAIN)
+    }
+    m.back(was)
+}
+
+pub fn extinguisher(mut m: Mesh, x: f32, z: f32, yaw: f32) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    let prof: [f32; 12] = [0.001, 0.0, 0.085, 0.01, 0.095, 0.10, 0.095, 0.42, 0.07, 0.52, 0.03, 0.56]
+    m.lathe(v3(0.0, 0.0, 0.0), prof, 14, 1.0, 1.0, 0.0, 0.0, 0.0, C_RED, 0.0, MAT_METAL)
+    m.box(v3(0.0, 0.26, 0.096), v3(0.11, 0.18, 0.008), C_LABEL, 0.0, MAT_PAPER)
+    m.cyl(v3(0.0, 0.60, 0.0), 0.025, 0.025, 0.09, 10, C_BRASS, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    m.box_r(v3(0.0, 0.66, 0.0), v3(0.20, 0.025, 0.04), C_IRON, 0.0, 0.0, 0.12, 0.0, MAT_METAL, false)
+    m.rod(v3(0.03, 0.62, 0.0), v3(0.16, 0.48, 0.05), 0.016, 0.016, 10, C_IRON, 0.0, MAT_METAL)
+    m.rod(v3(0.16, 0.48, 0.05), v3(0.15, 0.30, 0.07), 0.016, 0.022, 10, C_IRON, 0.0, MAT_METAL)
+    m.back(was)
+}
+
+pub fn paper_pile(mut m: Mesh, x: f32, z: f32, yaw: f32, seed: f32) {
+    let was = m.stand(v3(x, 0.0, z), yaw)
+    for i in 0u64..5u64 {
+        let fi = i.to_f32()
+        m.box_r(
+            v3((hash2(seed + fi, 4.0) - 0.5) * 0.08, 0.012 + fi * 0.014, (hash2(seed + fi, 5.0) - 0.5) * 0.08),
+            v3(0.44, 0.012, 0.32),
+            C_PAPER,
+            (hash2(seed + fi, 6.0) - 0.5) * 0.7, 0.0, 0.0,
+            0.0, MAT_PAPER, false
+        )
+    }
+    m.box_r(v3(0.05, 0.10, 0.0), v3(0.36, 0.06, 0.28), book_color(2), 0.4, 0.0, 0.0, 0.0, MAT_CLOTH, false)
+    m.back(was)
+}
+
+pub fn hanging_lamp(mut m: Mesh, x: f32, z: f32, lit: bool, mut lamps: Vec<Lamp>) {
+    m.cyl(v3(x, 3.05, z), 0.014, 0.014, 0.5, 10, C_IRON, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    let prof: [f32; 10] = [0.03, 0.20, 0.06, 0.14, 0.20, 0.02, 0.26, -0.04, 0.27, -0.07]
+    m.lathe(v3(x, 2.62, z), prof, 18, 1.0, 1.0, 0.0, 0.0, 0.0, C_LAMP_SHADE, 0.0, MAT_METAL)
+    m.ellipsoid(v3(x, 2.56, z), 0.055, 0.07, 0.055, 10, 7, 0.0, 0.0, 0.0, C_BULB, if lit { 1.3 } else { 0.02 }, MAT_PLAIN)
+    if lit { lamps.push(Lamp { x, y: 2.52, z, kind: 0 }) }
+}
+
+// ---- reusable dynamic prop parts (moved/pulsed via M4 in frame.blood) -------
+
+pub fn make_file_cabinet_parts(mut m: Mesh) -> (Part, Part) {
+    m.begin()
+    m.box(v3(0.0, 0.75, 0.0), v3(1.05, 1.5, 0.58), C_STEEL, 0.0, MAT_METAL)
+    m.box(v3(0.0, 1.53, 0.0), v3(1.12, 0.06, 0.64), C_STEEL_DARK, 0.0, MAT_METAL)
+    m.box(v3(0.0, 0.05, 0.0), v3(1.10, 0.10, 0.62), C_STEEL_DARK, 0.0, MAT_METAL)
+    for i in 0u64..4u64 {
+        let ly = 0.28 + i.to_f32() * 0.34
+        if i == 2 {
+            m.box(v3(0.0, ly, 0.42), v3(0.92, 0.28, 0.30), C_STEEL_DARK, 0.0, MAT_METAL)
+            m.box_r(v3(-0.12, ly + 0.24, 0.38), v3(0.34, 0.16, 0.03), C_PAPER, 0.0, -0.35, 0.0, 0.0, MAT_PAPER, false)
+            m.box_r(v3(0.14, ly + 0.22, 0.42), v3(0.30, 0.13, 0.03), v3(0.55, 0.42, 0.24), 0.15, -0.2, 0.0, 0.0, MAT_PAPER, false)
+            m.rod(v3(-0.18, ly, 0.63), v3(0.18, ly, 0.63), 0.016, 0.016, 10, C_IRON, 0.0, MAT_METAL)
+        } else {
+            m.box(v3(0.0, ly, 0.30), v3(0.94, 0.29, 0.03), C_STEEL_DARK, 0.0, MAT_METAL)
+            m.box(v3(0.0, ly + 0.07, 0.325), v3(0.30, 0.09, 0.012), C_BRASS, 0.0, MAT_METAL)
+            m.box(v3(0.0, ly + 0.07, 0.333), v3(0.26, 0.065, 0.006), C_LABEL, 0.0, MAT_PAPER)
+            m.rod(v3(-0.18, ly - 0.06, 0.34), v3(0.18, ly - 0.06, 0.34), 0.014, 0.014, 10, C_STEEL, 0.0, MAT_METAL)
+        }
+    }
+    m.box_r(v3(-0.18, 1.72, 0.0), v3(0.62, 0.32, 0.44), box_color(1), 0.12, 0.0, 0.0, 0.0, MAT_PAPER, false)
+    m.box_r(v3(-0.18, 1.90, 0.0), v3(0.66, 0.05, 0.48), C_SHELF_DARK, 0.12, 0.0, 0.0, 0.0, MAT_PAPER, false)
+    let body = m.end()
+
+    m.begin()
+    let ly2: f32 = 0.28 + 2.0 * 0.34
+    m.box(v3(0.0, ly2 + 0.02, 0.58), v3(0.98, 0.30, 0.04), C_AMBER, 1.0, MAT_METAL)
+    m.box(v3(0.0, ly2 + 0.16, 0.40), v3(0.70, 0.05, 0.34), C_AMBER, 0.8, MAT_PAPER)
+    let drawer = m.end()
+    (body, drawer)
+}
+
+pub fn make_battery_parts(mut m: Mesh) -> (Part, Part) {
+    m.begin()
+    m.cyl(v3(0.0, 0.03, 0.0), 0.30, 0.30, 0.05, 18, C_STEEL_DARK, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    let prof: [f32; 12] = [0.001, 0.0, 0.13, 0.01, 0.145, 0.08, 0.145, 0.44, 0.12, 0.52, 0.06, 0.56]
+    m.lathe(v3(0.0, 0.06, 0.0), prof, 18, 1.0, 1.0, 0.0, 0.0, 0.0, C_BATT_BODY, 0.0, MAT_METAL)
+    m.box(v3(0.0, 0.20, 0.148), v3(0.14, 0.16, 0.008), C_LABEL, 0.0, MAT_PAPER)
+    m.cyl(v3(0.0, 0.66, 0.0), 0.055, 0.055, 0.07, 12, C_BRASS, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    m.cyl(v3(0.0, 0.72, 0.0), 0.03, 0.03, 0.05, 12, C_STEEL, 0.0, 0.0, 0.0, 0.0, MAT_METAL, true)
+    let body = m.end()
+
+    m.begin()
+    m.torus(v3(0.0, 0.07, 0.0), 0.26, 0.018, 14, 6, 0.0, PI * 0.5, 0.0, C_BATT_GLOW, 0.85, MAT_PLAIN)
+    m.cyl(v3(0.0, 0.34, 0.0), 0.15, 0.15, 0.20, 18, C_BATT_GLOW, 0.0, 0.0, 0.0, 0.65, MAT_METAL, true)
+    let glow = m.end()
+    (body, glow)
+}
+
+pub fn make_exit_parts(mut m: Mesh) -> (Part, Part) {
+    let signs: [f32; 2] = [-1.0, 1.0]
+    m.begin()
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        m.box(v3(s * 0.92, 1.35, 0.0), v3(0.18, 2.7, 0.30), C_STEEL_DARK, 0.0, MAT_METAL)
+        m.box(v3(s * 1.04, 1.35, 0.02), v3(0.10, 2.82, 0.34), C_SHELF_DARK, 0.0, MAT_WOOD)
+    }
+    m.box(v3(0.0, 2.78, 0.0), v3(2.02, 0.20, 0.30), C_STEEL_DARK, 0.0, MAT_METAL)
+    m.box(v3(0.0, 2.94, 0.02), v3(2.18, 0.12, 0.34), C_SHELF_DARK, 0.0, MAT_WOOD)
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        m.box(v3(s * 0.42, 1.32, 0.0), v3(0.80, 2.58, 0.10), C_EXIT_DOOR, 0.0, MAT_METAL)
+        let pys: [f32; 3] = [0.62, 1.42, 2.12]
+        for pi in 0u64..3u64 {
+            let py = pys[pi]
+            let ph: f32 = if pi == 1 { 0.62 } else { 0.52 }
+            m.box(v3(s * 0.42, py, 0.055), v3(0.58, ph, 0.02), C_EXIT_RECESS, 0.0, MAT_METAL)
+            m.box(v3(s * 0.42, py, 0.07), v3(0.46, ph - 0.14, 0.015), C_EXIT_PANEL, 0.0, MAT_METAL)
+        }
+        m.rod(v3(s * 0.10, 1.08, 0.14), v3(s * 0.74, 1.08, 0.14), 0.024, 0.024, 10, C_STEEL, 0.0, MAT_METAL)
+        m.rod(v3(s * 0.12, 1.08, 0.06), v3(s * 0.12, 1.08, 0.14), 0.018, 0.018, 10, C_STEEL_DARK, 0.0, MAT_METAL)
+        m.rod(v3(s * 0.72, 1.08, 0.06), v3(s * 0.72, 1.08, 0.14), 0.018, 0.018, 10, C_STEEL_DARK, 0.0, MAT_METAL)
+    }
+    m.box(v3(0.0, 0.04, 0.10), v3(1.9, 0.08, 0.42), C_STEEL_DARK, 0.0, MAT_METAL)
+    m.box(v3(0.0, 3.10, 0.10), v3(1.15, 0.34, 0.14), C_IRON, 0.0, MAT_METAL)
+    for i in 0u64..4u64 {
+        m.box(v3(-0.36 + i.to_f32() * 0.17, 3.10, 0.195), v3(0.09, 0.16, 0.008), C_EXIT_INK, 0.0, MAT_PLAIN)
+    }
+    m.box(v3(0.38, 3.10, 0.195), v3(0.22, 0.05, 0.008), C_EXIT_INK, 0.0, MAT_PLAIN)
+    m.box_r(v3(0.44, 3.15, 0.195), v3(0.14, 0.05, 0.008), C_EXIT_INK, 0.0, 0.0, -0.7, 0.0, MAT_PLAIN, false)
+    m.box_r(v3(0.44, 3.05, 0.195), v3(0.14, 0.05, 0.008), C_EXIT_INK, 0.0, 0.0, 0.7, 0.0, MAT_PLAIN, false)
+    let frame = m.end()
+
+    m.begin()
+    m.box(v3(0.0, 3.10, 0.18), v3(1.05, 0.26, 0.02), C_EXIT_SIGN, 1.0, MAT_PLAIN)
+    for si in 0u64..2u64 {
+        let s = signs[si]
+        m.box(v3(s * 0.42, 2.12, 0.085), v3(0.34, 0.38, 0.012), C_EXIT_GLASS, 0.45, MAT_METAL)
+    }
+    let glow = m.end()
+    (frame, glow)
+}

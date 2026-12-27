@@ -1,0 +1,202 @@
+namespace ba
+
+// Per-frame render data packer, modeled after hell-house's src/frame.blood.
+// Computes camera view_proj, selects the nearest 12 point lights, packs the
+// WGSL uniform buffer, and emits draw records + M4 transforms for every
+// static and articulated dynamic Part.
+
+pub const MAX_LIGHTS: u64 = 12
+// view_proj(16) + cam(4) + torch_dir(4) + misc(4) + fx(4) + 12*pos(48) + 12*col(48) = 128 floats
+pub const UNI_FLOATS: u64 = 128
+
+@derive(Copy)
+priv struct LightCand {
+    x: f32
+    y: f32
+    z: f32
+    r: f32
+    cr: f32
+    cg: f32
+    cb: f32
+    intensity: f32
+    dist2: f32
+}
+
+pub struct Frame {
+    uni: Vec<f32> = []
+    mats: Vec<f32> = []
+    draws: Vec<f32> = []
+}
+
+pub fn Frame.new() -> Frame {
+    let uni: Vec<f32> = []
+    for _ in 0u64..UNI_FLOATS { uni.push(0.0) }
+    Frame { uni, mats: Vec.with_capacity<f32>(512), draws: Vec.with_capacity<f32>(384) }
+}
+
+priv fn Frame.emit(mut f: Frame, p: Part, m: M4, em_mul: f32) {
+    let mat_idx = (f.mats.len() / 16).to_f32()
+    f.draws.push(p.first.to_f32())
+    f.draws.push(p.count.to_f32())
+    f.draws.push(mat_idx)
+    f.draws.push(em_mul)
+    f.draws.push(1.0)
+    f.draws.push(1.0)
+    f.draws.push(1.0)
+    f.draws.push(0.0)
+    m.push(mut f.mats)
+}
+
+/// Emergency-light flash burst pattern (computed in Blood).
+pub fn flash_at(t: f32) -> f32 {
+    let seg = floorf(t / 6.3)
+    let local = t - seg * 6.3
+    if seg_hash(seg) < 0.42 || local > 1.5 { return 0.0 }
+    let buzz: f32 = if seg_hash(floorf(local * 26.0) + seg * 97.0) > 0.38 { 1.0 } else { 0.12 }
+    buzz * sinf(minf(local / 1.5, 1.0) * PI) * 0.55
+}
+
+pub fn World.pack_frame(
+    w: World,
+    mut f: Frame,
+    aspect: f32,
+    cam_on: bool,
+    cam_x: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    playing: bool
+) {
+    f.mats.clear()
+    f.draws.clear()
+    for i in 0u64..UNI_FLOATS { f.uni[i] = 0.0 }
+
+    let eye = if cam_on {
+        v3(cam_x, 1.62, cam_z)
+    } else {
+        v3(w.px, 1.62 + sinf(w.bob) * 0.045 * w.moving, w.pz)
+    }
+    let yaw = if cam_on { cam_yaw } else { w.yaw }
+    let pitch = if cam_on { cam_pitch } else { w.pitch }
+    let fwd = write_view_proj(eye, yaw, pitch, aspect, mut f.uni, 0)
+
+    let mdist = sqrtf(dist2(w.px, w.pz, w.mx, w.mz))
+    let flash = if playing { w.flash } else { 0.0 }
+
+    // cam
+    f.uni[16] = eye.x
+    f.uni[17] = eye.y
+    f.uni[18] = eye.z
+    f.uni[19] = if w.torch { 1.0 } else { 0.0 }
+    // torch_dir
+    f.uni[20] = fwd.x
+    f.uni[21] = fwd.y
+    f.uni[22] = fwd.z
+    f.uni[23] = w.flicker_sm
+    // misc
+    f.uni[24] = w.time
+    f.uni[25] = if w.alert { 1.0 } else { 0.0 }
+    f.uni[26] = w.state.to_f32()
+    f.uni[27] = aspect
+    // fx
+    f.uni[28] = flash
+    f.uni[29] = mdist
+    f.uni[30] = w.battery / 100.0
+    f.uni[31] = 0.88
+
+    // Gather & select nearest MAX_LIGHTS point lights (fixtures, pickups, exit, monster eyes)
+    let cands: Vec<LightCand> = []
+    for i in 0u64..w.lamps.len() {
+        let lp = w.lamps[i]
+        let ceil = lp.kind == 0
+        let wob = 0.9 + 0.1 * sinf(w.time * 13.0 + lp.x * 7.0 + lp.z * 3.0)
+        let base_i: f32 = if ceil { 1.55 } else { 0.95 }
+        cands.push(LightCand {
+            x: lp.x, y: lp.y, z: lp.z,
+            r: if ceil { 10.0 } else { 6.0 },
+            cr: 1.0, cg: 0.80, cb: 0.52,
+            intensity: base_i * wob * (1.0 + flash * 1.6),
+            dist2: dist2(lp.x, lp.z, eye.x, eye.z)
+        })
+    }
+    for i in 0u64..w.pickups.len() {
+        let p = w.pickups[i]
+        if !p.active { continue }
+        let pulse = 0.85 + 0.3 * sinf(w.time * 3.0 + p.x)
+        if p.kind == 0 {
+            cands.push(LightCand { x: p.x, y: 1.05, z: p.z, r: 5.0, cr: 1.0, cg: 0.62, cb: 0.18, intensity: 0.95 * pulse, dist2: dist2(p.x, p.z, eye.x, eye.z) })
+        } else {
+            cands.push(LightCand { x: p.x, y: 0.55, z: p.z, r: 4.5, cr: 0.25, cg: 1.0, cb: 0.45, intensity: 0.80 * pulse, dist2: dist2(p.x, p.z, eye.x, eye.z) })
+        }
+    }
+    let done = w.files >= w.total_files
+    cands.push(LightCand { x: w.exit_x, y: 1.7, z: w.exit_z, r: 8.0, cr: 0.25, cg: 1.0, cb: 0.45, intensity: if done { 1.9 } else { 1.15 }, dist2: dist2(w.exit_x, w.exit_z, eye.x, eye.z) })
+    if mdist < 11.0 && w.state == 0 {
+        cands.push(LightCand { x: w.mx, y: 1.95, z: w.mz, r: 4.0, cr: 1.0, cg: 0.16, cb: 0.10, intensity: 0.55, dist2: dist2(w.mx, w.mz, eye.x, eye.z) })
+    }
+
+    // Selection sort top MAX_LIGHTS nearest (small list ~25 lights)
+    let used: Vec<bool> = []
+    for _ in 0u64..cands.len() { used.push(false) }
+    for slot in 0u64..MAX_LIGHTS {
+        let best_i: u64 = cands.len()
+        let best_d: f32 = 1e20
+        for ci in 0u64..cands.len() {
+            if used[ci] { continue }
+            if cands[ci].dist2 < best_d {
+                best_d = cands[ci].dist2
+                best_i = ci
+            }
+        }
+        if best_i >= cands.len() { break }
+        used[best_i] = true
+        let l = cands[best_i]
+        let po = 32 + slot * 4
+        let co = 32 + MAX_LIGHTS * 4 + slot * 4
+        f.uni[po + 0] = l.x
+        f.uni[po + 1] = l.y
+        f.uni[po + 2] = l.z
+        f.uni[po + 3] = l.r
+        f.uni[co + 0] = l.cr
+        f.uni[co + 1] = l.cg
+        f.uni[co + 2] = l.cb
+        f.uni[co + 3] = l.intensity
+    }
+
+    // ---- Draw list (all parts live in the single GPU vertex buffer!) ----
+    f.emit(w.parts.static_scene, M4.id(), 1.0)
+
+    // Pickups: file cabinets stay anchored facing their corridor; batteries hover & spin
+    for i in 0u64..w.pickups.len() {
+        let p = w.pickups[i]
+        if !p.active { continue }
+        if p.kind == 0 {
+            let m = M4.at(v3(p.x, 0.0, p.z)).mul(M4.rot_y(p.yaw))
+            let pulse = 0.55 + 0.30 * sinf(w.time * 3.0 + p.x)
+            f.emit(w.parts.file_cabinet, m, 1.0)
+            f.emit(w.parts.file_drawer, m, pulse)
+        } else {
+            let bob_y = 0.10 + sinf(w.time * 2.2 + p.x) * 0.03
+            let m = M4.at(v3(p.x, bob_y, p.z)).mul(M4.rot_y(w.time * 0.9))
+            let glow = 0.85 + 0.25 * sinf(w.time * 3.5 + p.x)
+            f.emit(w.parts.battery_body, m, 1.0)
+            f.emit(w.parts.battery_glow, m, glow)
+        }
+    }
+
+    // Exit door: fixed wall-aligned orientation
+    let exit_m = M4.at(v3(w.exit_x, 0.0, w.exit_z)).mul(M4.rot_y(w.exit_yaw))
+    let exit_glow = if done { 1.5 } else { 0.5 + 0.08 * sinf(w.time * 7.0) }
+    f.emit(w.parts.exit_frame, exit_m, 1.0)
+    f.emit(w.parts.exit_glow, exit_m, exit_glow)
+
+    // Articulated monster (anatomy & pose owned by body.blood)
+    let pose = monster_pose(w.mx, w.mz, w.mvx, w.mvz, w.time, w.alert)
+    f.emit(w.parts.monster.torso, pose.torso, 1.0)
+    f.emit(w.parts.monster.eyes, pose.torso, pose.eye_glow)
+    f.emit(w.parts.monster.jaw, pose.jaw, 1.0)
+    f.emit(w.parts.monster.arm_l, pose.arm_l, 1.0)
+    f.emit(w.parts.monster.arm_r, pose.arm_r, 1.0)
+    f.emit(w.parts.monster.leg_l, pose.leg_l, 1.0)
+    f.emit(w.parts.monster.leg_r, pose.leg_r, 1.0)
+}

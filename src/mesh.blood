@@ -1,0 +1,302 @@
+namespace ba
+
+// Procedural mesh builder modeled after hell-house's src/mesh.blood.
+// All static and dynamic geometry is built once in Blood and stored in one
+// vertex buffer; dynamic objects are `Part` ranges drawn with M4 transforms.
+//
+// Vertex format: [x,y,z, nx,ny,nz, r,g,b, emissive, mat] (11 floats).
+
+pub const STRIDE: u64 = 11
+
+pub const MAT_PLAIN: f32 = 0.0
+pub const MAT_WOOD: f32 = 1.0
+pub const MAT_METAL: f32 = 2.0
+pub const MAT_PAPER: f32 = 3.0
+pub const MAT_TILE: f32 = 4.0
+pub const MAT_CLOTH: f32 = 5.0
+pub const MAT_PLASTER: f32 = 6.0
+pub const MAT_STONE: f32 = 7.0
+
+@derive(Copy)
+pub struct Part { first: u32 = 0, count: u32 = 0 }
+
+@derive(Copy)
+pub struct Was { origin: V3, yaw: f32, active: bool }
+
+pub struct Mesh {
+    data: Vec<f32> = []
+    mark: u64 = 0
+    origin: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    yaw: f32 = 0.0
+    active: bool = false
+}
+
+pub fn Mesh.new() -> Mesh {
+    Mesh { data: Vec.with_capacity<f32>(2000000) }
+}
+pub fn Mesh.count(m: Mesh) -> u64 { m.data.len() / STRIDE }
+pub fn Mesh.begin(mut m: Mesh) { m.mark = m.data.len() / STRIDE }
+pub fn Mesh.end(m: Mesh) -> Part {
+    Part { first: m.mark.to_u32(), count: (m.data.len() / STRIDE - m.mark).to_u32() }
+}
+
+/// Push a local-space placement frame (model facing +Z at origin, then stand at `p` with `yaw`).
+pub fn Mesh.stand(mut m: Mesh, p: V3, yaw: f32) -> Was {
+    let was = Was { origin: m.origin, yaw: m.yaw, active: m.active }
+    let rotated = if m.active { rot_euler(p, m.yaw, 0.0, 0.0) } else { p }
+    m.origin = if m.active { m.origin.add(rotated) } else { p }
+    m.yaw = if m.active { m.yaw + yaw } else { yaw }
+    m.active = true
+    was
+}
+pub fn Mesh.back(mut m: Mesh, was: Was) {
+    m.origin = was.origin
+    m.yaw = was.yaw
+    m.active = was.active
+}
+
+priv fn Mesh.push_v(mut m: Mesh, p: V3, n: V3, col: V3, em: f32, mat: f32) {
+    let wp = if m.active { m.origin.add(rot_euler(p, m.yaw, 0.0, 0.0)) } else { p }
+    let wn = if m.active { rot_euler(n, m.yaw, 0.0, 0.0) } else { n }
+    m.data.push(wp.x)
+    m.data.push(wp.y)
+    m.data.push(wp.z)
+    m.data.push(wn.x)
+    m.data.push(wn.y)
+    m.data.push(wn.z)
+    m.data.push(col.x)
+    m.data.push(col.y)
+    m.data.push(col.z)
+    m.data.push(em)
+    m.data.push(mat)
+}
+
+pub fn Mesh.tri(mut m: Mesh, a: V3, b: V3, c: V3, col: V3, em: f32, mat: f32) {
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    m.push_v(a, n, col, em, mat)
+    m.push_v(b, n, col, em, mat)
+    m.push_v(c, n, col, em, mat)
+}
+pub fn Mesh.tri_n(mut m: Mesh, a: V3, b: V3, c: V3, n: V3, col: V3, em: f32, mat: f32) {
+    m.push_v(a, n, col, em, mat)
+    m.push_v(b, n, col, em, mat)
+    m.push_v(c, n, col, em, mat)
+}
+pub fn Mesh.quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, col: V3, em: f32, mat: f32) {
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    m.push_v(a, n, col, em, mat)
+    m.push_v(b, n, col, em, mat)
+    m.push_v(c, n, col, em, mat)
+    m.push_v(a, n, col, em, mat)
+    m.push_v(c, n, col, em, mat)
+    m.push_v(d, n, col, em, mat)
+}
+pub fn Mesh.quad_n(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, n: V3, col: V3, em: f32, mat: f32) {
+    m.push_v(a, n, col, em, mat)
+    m.push_v(b, n, col, em, mat)
+    m.push_v(c, n, col, em, mat)
+    m.push_v(a, n, col, em, mat)
+    m.push_v(c, n, col, em, mat)
+    m.push_v(d, n, col, em, mat)
+}
+
+priv fn box_pt(c: V3, h: V3, ix: f32, iy: f32, iz: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
+    c.add(rot_euler(v3(ix * h.x, iy * h.y, iz * h.z), yaw, pitch, roll))
+}
+
+/// Axis box with optional Euler rotation. `open_back` skips only the -Z back face.
+pub fn Mesh.box_r(mut m: Mesh, c: V3, s: V3, col: V3, yaw: f32, pitch: f32, roll: f32, em: f32, mat: f32, open_back: bool) {
+    let h = s.mul(0.5)
+    // +Z
+    m.quad_n(
+        box_pt(c, h, -1.0, -1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, -1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, 1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, -1.0, 1.0, 1.0, yaw, pitch, roll),
+        rot_euler(v3(0.0, 0.0, 1.0), yaw, pitch, roll), col, em, mat
+    )
+    // -Z
+    if !open_back {
+        m.quad_n(
+            box_pt(c, h, 1.0, -1.0, -1.0, yaw, pitch, roll),
+            box_pt(c, h, -1.0, -1.0, -1.0, yaw, pitch, roll),
+            box_pt(c, h, -1.0, 1.0, -1.0, yaw, pitch, roll),
+            box_pt(c, h, 1.0, 1.0, -1.0, yaw, pitch, roll),
+            rot_euler(v3(0.0, 0.0, -1.0), yaw, pitch, roll), col, em, mat
+        )
+    }
+    // +X
+    m.quad_n(
+        box_pt(c, h, 1.0, -1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, -1.0, -1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, 1.0, -1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, 1.0, 1.0, yaw, pitch, roll),
+        rot_euler(v3(1.0, 0.0, 0.0), yaw, pitch, roll), col, em, mat
+    )
+    // -X
+    m.quad_n(
+        box_pt(c, h, -1.0, -1.0, -1.0, yaw, pitch, roll),
+        box_pt(c, h, -1.0, -1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, -1.0, 1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, -1.0, 1.0, -1.0, yaw, pitch, roll),
+        rot_euler(v3(-1.0, 0.0, 0.0), yaw, pitch, roll), col, em, mat
+    )
+    // +Y
+    m.quad_n(
+        box_pt(c, h, -1.0, 1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, 1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, 1.0, -1.0, yaw, pitch, roll),
+        box_pt(c, h, -1.0, 1.0, -1.0, yaw, pitch, roll),
+        rot_euler(v3(0.0, 1.0, 0.0), yaw, pitch, roll), col, em, mat
+    )
+    // -Y
+    m.quad_n(
+        box_pt(c, h, -1.0, -1.0, -1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, -1.0, -1.0, yaw, pitch, roll),
+        box_pt(c, h, 1.0, -1.0, 1.0, yaw, pitch, roll),
+        box_pt(c, h, -1.0, -1.0, 1.0, yaw, pitch, roll),
+        rot_euler(v3(0.0, -1.0, 0.0), yaw, pitch, roll), col, em, mat
+    )
+}
+pub fn Mesh.box(mut m: Mesh, c: V3, s: V3, col: V3, em: f32, mat: f32) {
+    m.box_r(c, s, col, 0.0, 0.0, 0.0, em, mat, false)
+}
+
+priv fn cyl_pt(c: V3, ang: f32, rr: f32, yy: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
+    c.add(rot_euler(v3(cosf(ang) * rr, yy, sinf(ang) * rr), yaw, pitch, roll))
+}
+
+/// Vertical cylinder (optionally tapered), rotatable.
+pub fn Mesh.cyl(mut m: Mesh, c: V3, r: f32, r_top: f32, h: f32, seg: u32, col: V3, yaw: f32, pitch: f32, roll: f32, em: f32, mat: f32, capped: bool) {
+    let hy = h * 0.5
+    let up = rot_euler(v3(0.0, 1.0, 0.0), yaw, pitch, roll)
+    let dn = rot_euler(v3(0.0, -1.0, 0.0), yaw, pitch, roll)
+    let top_c = c.add(rot_euler(v3(0.0, hy, 0.0), yaw, pitch, roll))
+    let bot_c = c.add(rot_euler(v3(0.0, -hy, 0.0), yaw, pitch, roll))
+    for i in 0u32..seg {
+        let a0 = i.to_f32() / seg.to_f32() * TAU
+        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
+        let am = (a0 + a1) * 0.5
+        let n = rot_euler(v3(cosf(am), 0.0, sinf(am)), yaw, pitch, roll)
+        m.quad_n(
+            cyl_pt(c, a0, r, -hy, yaw, pitch, roll),
+            cyl_pt(c, a1, r, -hy, yaw, pitch, roll),
+            cyl_pt(c, a1, r_top, hy, yaw, pitch, roll),
+            cyl_pt(c, a0, r_top, hy, yaw, pitch, roll),
+            n, col, em, mat
+        )
+        if capped {
+            m.tri_n(top_c, cyl_pt(c, a0, r_top, hy, yaw, pitch, roll), cyl_pt(c, a1, r_top, hy, yaw, pitch, roll), up, col, em, mat)
+            m.tri_n(bot_c, cyl_pt(c, a1, r, -hy, yaw, pitch, roll), cyl_pt(c, a0, r, -hy, yaw, pitch, roll), dn, col, em, mat)
+        }
+    }
+}
+
+priv fn lathe_pt(c: V3, ang: f32, r: f32, yy: f32, sx: f32, sz: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
+    c.add(rot_euler(v3(cosf(ang) * r * sx, yy, sinf(ang) * r * sz), yaw, pitch, roll))
+}
+
+/// Lathe: `prof` is [radius, y, radius, y, ...] bottom to top.
+pub fn Mesh.lathe(mut m: Mesh, c: V3, prof: [f32], seg: u32, sx: f32, sz: f32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
+    let rows = prof.len() / 2
+    for j in 0u64..(rows - 1) {
+        let r0 = prof[j * 2]
+        let y0 = prof[j * 2 + 1]
+        let r1 = prof[j * 2 + 2]
+        let y1 = prof[j * 2 + 3]
+        for i in 0u32..seg {
+            let a0 = i.to_f32() / seg.to_f32() * TAU
+            let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
+            m.quad(
+                lathe_pt(c, a0, r0, y0, sx, sz, yaw, pitch, roll),
+                lathe_pt(c, a1, r0, y0, sx, sz, yaw, pitch, roll),
+                lathe_pt(c, a1, r1, y1, sx, sz, yaw, pitch, roll),
+                lathe_pt(c, a0, r1, y1, sx, sz, yaw, pitch, roll),
+                col, em, mat
+            )
+        }
+    }
+}
+
+priv fn ellip_pt(c: V3, th: f32, ph: f32, rx: f32, ry: f32, rz: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
+    c.add(rot_euler(v3(cosf(ph) * sinf(th) * rx, cosf(th) * ry, sinf(ph) * sinf(th) * rz), yaw, pitch, roll))
+}
+
+/// Smooth-ish ellipsoid primitive.
+pub fn Mesh.ellipsoid(mut m: Mesh, c: V3, rx: f32, ry: f32, rz: f32, seg: u32, rings: u32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
+    for j in 0u32..rings {
+        let t0 = j.to_f32() / rings.to_f32() * PI
+        let t1 = (j + 1).to_f32() / rings.to_f32() * PI
+        for i in 0u32..seg {
+            let p0 = i.to_f32() / seg.to_f32() * TAU
+            let p1 = (i + 1).to_f32() / seg.to_f32() * TAU
+            m.quad(
+                ellip_pt(c, t0, p0, rx, ry, rz, yaw, pitch, roll),
+                ellip_pt(c, t0, p1, rx, ry, rz, yaw, pitch, roll),
+                ellip_pt(c, t1, p1, rx, ry, rz, yaw, pitch, roll),
+                ellip_pt(c, t1, p0, rx, ry, rz, yaw, pitch, roll),
+                col, em, mat
+            )
+        }
+    }
+}
+
+priv fn rod_pt(cc: V3, u: V3, w: V3, ang: f32, r: f32) -> V3 {
+    cc.add(u.mul(cosf(ang) * r)).add(w.mul(sinf(ang) * r))
+}
+
+/// Tapered rod / limb / pipe between two points.
+pub fn Mesh.rod(mut m: Mesh, a: V3, b: V3, r0: f32, r1: f32, seg: u32, col: V3, em: f32, mat: f32) {
+    let axis = b.sub(a).norm()
+    let helper = if absf(axis.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let u = axis.cross(helper).norm()
+    let w = axis.cross(u)
+    for i in 0u32..seg {
+        let a0 = i.to_f32() / seg.to_f32() * TAU
+        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
+        m.quad(rod_pt(a, u, w, a0, r0), rod_pt(a, u, w, a1, r0), rod_pt(b, u, w, a1, r1), rod_pt(b, u, w, a0, r1), col, em, mat)
+    }
+    if r1 > 0.001 {
+        for i in 0u32..seg {
+            let a0 = i.to_f32() / seg.to_f32() * TAU
+            let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
+            m.tri_n(b, rod_pt(b, u, w, a0, r1), rod_pt(b, u, w, a1, r1), axis, col, em, mat)
+        }
+    }
+}
+
+/// Flat disc facing +Z in local space.
+pub fn Mesh.disc(mut m: Mesh, c: V3, r: f32, seg: u32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
+    let n = rot_euler(v3(0.0, 0.0, 1.0), yaw, pitch, roll)
+    for i in 0u32..seg {
+        let a0 = i.to_f32() / seg.to_f32() * TAU
+        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
+        let p0 = c.add(rot_euler(v3(cosf(a0) * r, sinf(a0) * r, 0.0), yaw, pitch, roll))
+        let p1 = c.add(rot_euler(v3(cosf(a1) * r, sinf(a1) * r, 0.0), yaw, pitch, roll))
+        m.tri_n(c, p0, p1, n, col, em, mat)
+    }
+}
+
+priv fn torus_pt(c: V3, big_r: f32, r: f32, a: f32, b: f32, yaw: f32, pitch: f32, roll: f32) -> V3 {
+    let rr = big_r + r * cosf(b)
+    c.add(rot_euler(v3(rr * cosf(a), rr * sinf(a), r * sinf(b)), yaw, pitch, roll))
+}
+
+/// Torus centered at `c` lying in the XY plane before rotation.
+pub fn Mesh.torus(mut m: Mesh, c: V3, big_r: f32, r: f32, seg: u32, tube: u32, yaw: f32, pitch: f32, roll: f32, col: V3, em: f32, mat: f32) {
+    for i in 0u32..seg {
+        let a0 = i.to_f32() / seg.to_f32() * TAU
+        let a1 = (i + 1).to_f32() / seg.to_f32() * TAU
+        for j in 0u32..tube {
+            let b0 = j.to_f32() / tube.to_f32() * TAU
+            let b1 = (j + 1).to_f32() / tube.to_f32() * TAU
+            m.quad(
+                torus_pt(c, big_r, r, a0, b0, yaw, pitch, roll),
+                torus_pt(c, big_r, r, a1, b0, yaw, pitch, roll),
+                torus_pt(c, big_r, r, a1, b1, yaw, pitch, roll),
+                torus_pt(c, big_r, r, a0, b1, yaw, pitch, roll),
+                col, em, mat
+            )
+        }
+    }
+}

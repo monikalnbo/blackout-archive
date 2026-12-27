@@ -23,4 +23,3 @@ jobs:
       - name: Host JS syntax
         run: |
           cp docs/host.js /tmp/host.mjs && node --check /tmp/host.mjs
-          cp docs/models.js /tmp/models.mjs && node --check /tmp/models.mjs

@@ -3,13 +3,16 @@
 [English](README.md)
 
 一款用 [Blood](https://blood-lang.org) 编写、WebGPU 绘制的第一人称 3D
-恐怖游戏。整个游戏——迷宫、玩家移动与碰撞、在书架间猎杀你的东西
-（BFS 寻路）、手电电量、胜负判定——编译成一个不依赖宿主的 wasm 模块；
-网页只负责喂输入、画画面：程序化建模的档案馆（书架、家具、道具、怪物）、
-分层打光（半球环境光、宽光锥+溢光的闪烁手电、亮着的吊灯/台灯真点光源、
-发光的档案/电池/出口、应急灯闪光）、雾、胶片噪点，以及合成音效（低鸣、
-房间空气声、日光灯嗡鸣、水滴、远处金属声、脚步、手电开关声、纸张声、
-它的呼吸、心跳）。零素材文件。
+恐怖游戏。参考 [hell-house](https://github.com/nearbycoder/hell-house) 的架构，
+**整个游戏几乎全部在 Blood 中实现**并编译为一个零宿主依赖的 wasm 模块：
+
+- 迷宫、玩家移动与碰撞、怪物 BFS 寻路与 AI、手电电量、胜负判定
+- 全部程序化 3D 建模（书架、办公桌椅、卡片目录柜、梯子、推车、暖气片、挂钟、公告栏、灭火器、吊灯、地板砖、天花板梁与管道）
+- 可复用动态网格 `Part` 与关节化怪物（躯干/下颌/发光眼/双臂/双腿，按 `M4` 矩阵逐帧驱动，零每帧重建顶点）
+- 相机 `view_proj` 矩阵、12 盏最近点光源筛选、应急灯闪烁、手电平滑抖动、uniform 打包
+- HUD 文案与立体声 PCM 音效合成（低频嗡鸣、空气底噪、荧光灯蜂鸣、怪物呼吸、心跳、脚步声、纸张翻动、电池咔嗒、警报、水滴与远处金属撞击）
+
+网页端不再有 `models.js`——`docs/shaders/archive.wgsl` 负责着色，`docs/host.js` 只是一个最薄的浏览器壳，负责把键鼠输入喂给 wasm，再把 Blood 算好的缓冲直接交给 WebGPU 与 WebAudio 输出。零素材文件。
 
 **在线玩：** https://monikalnbo.github.io/blackout-archive/
 
@@ -35,31 +38,21 @@
 走过发光的琥珀色抽屉即拾取档案，绿色电池补充手电。集齐五份后到
 绿色出口标志处逃离。被它碰到，本局结束。
 
-## 架构
+## 架构（Blood 分层，对标 `hell-house`）
 
-- `src/*.blood`——游戏本体。`world.blood` 管迷宫（ASCII 地图）、模拟与
-  怪物 AI；`root.blood` 是 FFI 表面（`ba_new` / `ba_step` / `ba_frame` /
-  `ba_map`）；`math.blood` 是 f32 小工具。Blood 工具链在
-  `package.blood` 里钉为 0.0.24。
-- `docs/models.js`——环境与道具建模。网格构建器提供盒体、圆柱、车削
-  （lathe）、杆件、椭球、圆盘、圆环等原语；每件家具逐件建模（书架
-  立柱/层板/檐口线脚/书与档案盒、办公桌椅、卡片目录柜、梯子、推车、
-  暖气片、挂钟、公告栏、灭火器、吊灯、地板砖、天花板梁与管道），
-  布置与建模分离、确定性生成；档案柜、电池、出口门与怪物为动态模型。
-  材质（木纹/金属/纸/地砖/书布/灰泥）由着色器程序化生成，零贴图。
-- `docs/host.js`——WebGPU 宿主：真实网格渲染器（WGSL 手电/雾/噪点/
-  程序化材质着色器）、指针锁定输入、DOM HUD、WebAudio 合成音。帧与
-  输入布局写在文件头注释里。
-- `docs/blackout.wasm`——已提交进仓库，GitHub Pages 无需构建即可游玩；
-  用 `./build.sh` 可重建（需要 Blood 0.0.24 与 LLD）。
-- `tools/test.mjs`——无头玩法测试：在 Node 里实例化 wasm，读回迷宫，
-  用 BFS 自动驾驶经真实输入面走到一份档案旁，断言移动、碰撞、怪物
-  巡逻、拾取与重开。CI 从源码构建 wasm 并运行它。
-
-技术路线与建模方法（原语网格、家具逐件建模、布置分离、材质系统）
-受 [hell-house](https://github.com/nearbycoder/hell-house) 的 Blood +
-WebGPU 做法启发并向其学习；本作剧情、地图、模型、代码与音频均为
-原创，未使用其素材。
+| 层 | 文件 | 职责 |
+|---|---|---|
+| **基础层** | `src/math.blood` | `V3`、`M4` 列主序矩阵、`view_proj`、`std.f32.*`、确定性哈希、`soft_clip` |
+| **基础层** | `src/mesh.blood` | 程序化网格构建器（`box` / `cyl` / `lathe` / `ellipsoid` / `rod` / `disc` / `torus`）与 `Part { first, count }` 切分 |
+| **建模层** | `src/pieces.blood` | 全部家具、道具与可复用动态物件（档案柜 / 电池 / 出口门）的局部建模 |
+| **建模层** | `src/body.blood` | 怪物的关节解剖结构与逐帧姿态求值（`monster_pose`） |
+| **建模层** | `src/furnish.blood` | 档案馆架构、确定性布置、灯具点光源采集与固定走廊朝向计算 |
+| **模拟与音频层** | `src/world.blood` | 迷宫、玩家移动碰撞、怪物 BFS 寻路、拾取、胜负判定与音效事件触发 |
+| **模拟与音频层** | `src/audio.blood` | Blood 内置立体声 PCM 合成器（连续环境床 + 16 声部一次性音效池 + 软限幅） |
+| **表现层** | `src/frame.blood` | 每帧生成 `uni`、`mats`、`draws`，筛选最近 12 盏点光源并计算应急灯闪断 |
+| **宿主边界层** | `src/root.blood` | 导出的 wasm FFI 接口（`ba_new` / `ba_mesh_len` / `ba_mesh` / `ba_step` / `ba_render` / `ba_read` / `ba_text` / `ba_audio` / `ba_map` / `ba_frame` / `ba_stats`） |
+| **浏览器薄壳** | `docs/shaders/archive.wgsl` + `docs/host.js` | 独立 WGSL 着色器与极薄 WebGPU / 键鼠 / DOM HUD / WebAudio PCM 输出壳 |
+| **测试** | `tools/test.mjs` / `tools/model-test.mjs` | 无头玩法测试（BFS 自动驾驶）与建模/帧列表/HUD/PCM 音频测试 |
 
 ## 许可证
 

@@ -1,25 +1,125 @@
 namespace ba
 
-// The whole surface the page sees. The game lives in one box; every call
-// borrows it. Input and frame layouts are documented in docs/host.js.
+// The whole surface the page sees, modeled after hell-house's src/api.blood.
+// Everything — simulation, procedural 3D mesh, articulated animation, camera,
+// lighting selection, emergency flash, HUD text, and stereo PCM audio — lives
+// in Blood. The JS host is only a thin WebGPU + input + audio output shell.
 
-@export("ba_new")
-pub fn ba_new() -> u64 { std.hot.box_new<World>(World.new(0)) }
-
-@export("ba_step")
-pub fn ba_step(h: u64, dt: f32, inp: [f32]) -> u32 {
-    let .Some(w) = std.hot.try_box_take<World>(h) else { return 99u32 }
-    defer { std.hot.box_put<World>(h, move w) }
-    if inp.len() < 8 { return 99u32 }
-    w.tick(dt, inp)
+pub struct App {
+    world: World
+    frame: Frame
 }
 
-/// Static maze for the renderer: [width, height, wall_cx, wall_cz, ...].
-/// Returns floats written.
+@export("ba_new")
+pub fn ba_new() -> u64 {
+    std.hot.box_new<App>(App { world: World.new(0), frame: Frame.new() })
+}
+
+/// Total floats in the single vertex buffer (static + all reusable dynamic Parts).
+@export("ba_mesh_len")
+pub fn ba_mesh_len(h: u64) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    app.world.mesh.data.len().to_u32()
+}
+
+/// Copy the vertex buffer once at startup. Returns floats written.
+@export("ba_mesh")
+pub fn ba_mesh(h: u64, mut out: [f32]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    copy_out(app.world.mesh.data, mut out)
+}
+
+/// Diagnostics for headless tests: [static_verts, total_verts, prop_count, lamp_count].
+@export("ba_stats")
+pub fn ba_stats(h: u64, mut out: [f32]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    if out.len() < 4 { return 0u32 }
+    out[0] = app.world.parts.static_scene.count.to_f32()
+    out[1] = app.world.mesh.count().to_f32()
+    out[2] = app.world.props.to_f32()
+    out[3] = app.world.lamps.len().to_f32()
+    4u32
+}
+
+/// Advance simulation by dt. Returns game state (0 play / 1 caught / 2 won).
+@export("ba_step")
+pub fn ba_step(h: u64, dt: f32, inp: [f32]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 99u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    if inp.len() < 8 { return 99u32 }
+    app.world.tick(dt, inp)
+}
+
+/// Pack uniform buffer, M4 transform list, and draw records for the current frame.
+/// Returns number of draws.
+@export("ba_render")
+pub fn ba_render(h: u64, aspect: f32, cam_on: f32, cam_x: f32, cam_z: f32, cam_yaw: f32, cam_pitch: f32, playing: f32) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    app.world.pack_frame(mut app.frame, aspect, cam_on > 0.5, cam_x, cam_z, cam_yaw, cam_pitch, playing > 0.5)
+    (app.frame.draws.len() / 8).to_u32()
+}
+
+/// Read packed frame buffers: 0 = uniforms (128 floats), 1 = matrices (16*N), 2 = draws (8*N).
+@export("ba_read")
+pub fn ba_read(h: u64, which: u32, mut out: [f32]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    match which {
+        0 => copy_out(app.frame.uni, mut out)
+        1 => copy_out(app.frame.mats, mut out)
+        2 => copy_out(app.frame.draws, mut out)
+        _ => 0u32
+    }
+}
+
+/// HUD strings owned by Blood: 0 = files counter, 1 = status message.
+@export("ba_text")
+pub fn ba_text(h: u64, which: u32, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    let s = if which == 0 {
+        let f = app.world.files
+        let t = app.world.total_files
+        "档案 $f / $t"
+    } else if app.world.state == 1 {
+        "它找到你了 —— 按 R 重新开始"
+    } else if app.world.state == 2 {
+        "你带着五份档案走出了档案馆 —— 按 R 再来一局"
+    } else if app.world.files >= app.world.total_files {
+        "档案齐了，回出口（绿光处）"
+    } else if app.world.battery <= 0.0 {
+        "手电没电了……找绿色电池"
+    } else {
+        ""
+    }
+    let n: u64 = 0
+    while n < s.len() && n < out.len() {
+        out[n] = s.byte(n)
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// Synthesize stereo PCM audio directly in Blood. Returns frames written.
+@export("ba_audio")
+pub fn ba_audio(h: u64, mut out_l: [f32], mut out_r: [f32], sample_rate: f32, playing: f32) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    let mdist = sqrtf(dist2(app.world.px, app.world.pz, app.world.mx, app.world.mz))
+    let state = app.world.state
+    let flash = app.world.flash
+    app.world.audio.render(mut out_l, mut out_r, sample_rate, playing > 0.5, state, mdist, flash)
+}
+
+/// Static maze for tests/minimap: [width, height, wall_cx, wall_cz, ...].
 @export("ba_map")
 pub fn ba_map(h: u64, mut out: [f32]) -> u32 {
-    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
-    defer { std.hot.box_put<World>(h, move w) }
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
     if out.len() < 2 { return 0u32 }
     out[0] = MAP_W.to_f32()
     out[1] = MAP_H.to_f32()
@@ -28,7 +128,7 @@ pub fn ba_map(h: u64, mut out: [f32]) -> u32 {
     while cz < MAP_H {
         let cx: i64 = 0
         while cx < MAP_W {
-            if w.cells[(cz * MAP_W + cx).to_u64()] == 1 && n + 1 < out.len() {
+            if app.world.cells[(cz * MAP_W + cx).to_u64()] == 1 && n + 1 < out.len() {
                 out[n] = cx.to_f32()
                 out[n + 1] = cz.to_f32()
                 n += 2
@@ -40,38 +140,38 @@ pub fn ba_map(h: u64, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
-/// Dynamic frame: 20-float header, then per pickup [x, z, kind, active],
-/// then exit [x, z]. Returns floats written.
+/// Dynamic snapshot (kept compatible with tools/test.mjs):
+/// 20-float header, then per pickup [x, z, kind, active], then exit [x, z].
 @export("ba_frame")
 pub fn ba_frame(h: u64, mut out: [f32]) -> u32 {
-    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
-    defer { std.hot.box_put<World>(h, move w) }
-    let need = 22 + w.pickups.len() * 4
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    defer { std.hot.box_put<App>(h, move app) }
+    let need = 22 + app.world.pickups.len() * 4
     if out.len() < need { return 0u32 }
-    out[0] = w.px
-    out[1] = 1.62 + sinf(w.bob) * 0.045 * w.moving
-    out[2] = w.pz
-    out[3] = w.yaw
-    out[4] = w.pitch
-    out[5] = w.battery
-    out[6] = w.files.to_f32()
-    out[7] = w.total_files.to_f32()
-    out[8] = w.state.to_f32()
-    out[9] = w.flicker
-    out[10] = sqrtf(dist2(w.px, w.pz, w.mx, w.mz))
-    out[11] = w.mx
-    out[12] = w.mz
-    out[13] = w.mvx
-    out[14] = w.mvz
-    out[15] = w.time
-    out[16] = if w.torch { 1.0 } else { 0.0 }
-    out[17] = if w.alert { 1.0 } else { 0.0 }
-    out[18] = w.bob
-    out[19] = w.moving
+    out[0] = app.world.px
+    out[1] = 1.62 + sinf(app.world.bob) * 0.045 * app.world.moving
+    out[2] = app.world.pz
+    out[3] = app.world.yaw
+    out[4] = app.world.pitch
+    out[5] = app.world.battery
+    out[6] = app.world.files.to_f32()
+    out[7] = app.world.total_files.to_f32()
+    out[8] = app.world.state.to_f32()
+    out[9] = app.world.flicker_sm
+    out[10] = sqrtf(dist2(app.world.px, app.world.pz, app.world.mx, app.world.mz))
+    out[11] = app.world.mx
+    out[12] = app.world.mz
+    out[13] = app.world.mvx
+    out[14] = app.world.mvz
+    out[15] = app.world.time
+    out[16] = if app.world.torch { 1.0 } else { 0.0 }
+    out[17] = if app.world.alert { 1.0 } else { 0.0 }
+    out[18] = app.world.bob
+    out[19] = app.world.moving
     let n: u64 = 20
     let i: u64 = 0
-    while i < w.pickups.len() {
-        let p = w.pickups[i]
+    while i < app.world.pickups.len() {
+        let p = app.world.pickups[i]
         out[n] = p.x
         out[n + 1] = p.z
         out[n + 2] = p.kind.to_f32()
@@ -79,7 +179,13 @@ pub fn ba_frame(h: u64, mut out: [f32]) -> u32 {
         n += 4
         i += 1
     }
-    out[n] = w.exit_x
-    out[n + 1] = w.exit_z
+    out[n] = app.world.exit_x
+    out[n + 1] = app.world.exit_z
     (n + 2).to_u32()
+}
+
+priv fn copy_out(v: Vec<f32>, mut out: [f32]) -> u32 {
+    let n = if v.len() < out.len() { v.len() } else { out.len() }
+    for i in 0u64..n { out[i] = v[i] }
+    n.to_u32()
 }

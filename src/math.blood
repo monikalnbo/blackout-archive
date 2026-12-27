@@ -7,39 +7,189 @@ pub fn absf(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
 pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { minf(maxf(x, lo), hi) }
+pub fn sat(x: f32) -> f32 { clampf(x, 0.0, 1.0) }
+pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 
 pub fn sqrtf(x: f32) -> f32 {
-    if x <= 0.0 { return 0.0 }
-    let g = if x > 1.0 { x } else { 1.0 }
-    let i: i64 = 0
-    while i < 24 {
-        g = 0.5 * (g + x / g)
-        i += 1
-    }
-    g
+    if x <= 0.0 { 0.0 } else { x.sqrt() }
 }
-
-priv fn reduce(x: f32) -> f32 {
-    let r = x % TAU
-    if r > PI { r = r - TAU }
-    if r < -PI { r = r + TAU }
-    r
-}
-
-pub fn sinf(x: f32) -> f32 {
-    let r = reduce(x)
-    let r2 = r * r
-    r * (1.0 - r2 / 6.0 + r2 * r2 / 120.0 - r2 * r2 * r2 / 5040.0)
-}
-
-pub fn cosf(x: f32) -> f32 {
-    let r = reduce(x)
-    let r2 = r * r
-    1.0 - r2 / 2.0 + r2 * r2 / 24.0 - r2 * r2 * r2 / 720.0
-}
-
+pub fn sinf(x: f32) -> f32 { std.f32.sin(x) }
+pub fn cosf(x: f32) -> f32 { std.f32.cos(x) }
+pub fn expf(x: f32) -> f32 { std.f32.exp(x) }
+pub fn floorf(x: f32) -> f32 { std.f32.floor(x) }
+pub fn atan2f(y: f32, x: f32) -> f32 { std.f32.atan2(y, x) }
 pub fn dist2(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     let dx = ax - bx
     let dz = az - bz
     dx * dx + dz * dz
+}
+
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 3D vector
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V3.mul(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+pub fn V3.len(a: V3) -> f32 { sqrtf(a.dot(a)) }
+pub fn V3.norm(a: V3) -> V3 {
+    let l = V3.len(a)
+    if l < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.mul(1.0 / l) }
+}
+
+/// Column-major 4x4 affine matrix, matching WGSL mat4x4<f32> layout directly.
+@derive(Copy)
+pub struct M4 { x: V3, y: V3, z: V3, t: V3 }
+
+pub fn M4.id() -> M4 {
+    M4 { x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0), t: v3(0.0, 0.0, 0.0) }
+}
+pub fn M4.at(p: V3) -> M4 { M4 { t: p, ..M4.id() } }
+pub fn M4.rot_y(a: f32) -> M4 {
+    let c = cosf(a)
+    let s = sinf(a)
+    M4 { x: v3(c, 0.0, -s), z: v3(s, 0.0, c), ..M4.id() }
+}
+pub fn M4.rot_x(a: f32) -> M4 {
+    let c = cosf(a)
+    let s = sinf(a)
+    M4 { y: v3(0.0, c, s), z: v3(0.0, -s, c), ..M4.id() }
+}
+pub fn M4.rot_z(a: f32) -> M4 {
+    let c = cosf(a)
+    let s = sinf(a)
+    M4 { x: v3(c, s, 0.0), y: v3(-s, c, 0.0), ..M4.id() }
+}
+pub fn M4.scale(s: V3) -> M4 {
+    M4 { x: v3(s.x, 0.0, 0.0), y: v3(0.0, s.y, 0.0), z: v3(0.0, 0.0, s.z), t: v3(0.0, 0.0, 0.0) }
+}
+pub fn M4.euler(yaw: f32, pitch: f32, roll: f32) -> M4 {
+    // Matches rot([x,y,z], yaw, pitch, roll): roll (Z), then pitch (X), then yaw (Y).
+    M4.rot_y(yaw).mul(M4.rot_x(pitch)).mul(M4.rot_z(roll))
+}
+pub fn M4.dir(m: M4, v: V3) -> V3 {
+    m.x.mul(v.x).add(m.y.mul(v.y)).add(m.z.mul(v.z))
+}
+pub fn M4.pt(m: M4, v: V3) -> V3 { M4.dir(m, v).add(m.t) }
+pub fn M4.mul(a: M4, b: M4) -> M4 {
+    M4 { x: M4.dir(a, b.x), y: M4.dir(a, b.y), z: M4.dir(a, b.z), t: M4.pt(a, b.t) }
+}
+pub fn M4.push(m: M4, mut out: Vec<f32>) {
+    out.push(m.x.x); out.push(m.x.y); out.push(m.x.z); out.push(0.0)
+    out.push(m.y.x); out.push(m.y.y); out.push(m.y.z); out.push(0.0)
+    out.push(m.z.x); out.push(m.z.y); out.push(m.z.z); out.push(0.0)
+    out.push(m.t.x); out.push(m.t.y); out.push(m.t.z); out.push(1.0)
+}
+
+/// Rotate point by roll (Z), then pitch (X), then yaw (Y) — matches WebGPU RH convention.
+pub fn rot_euler(p: V3, yaw: f32, pitch: f32, roll: f32) -> V3 {
+    let x = p.x
+    let y = p.y
+    let z = p.z
+    if roll != 0.0 {
+        let cr = cosf(roll)
+        let sr = sinf(roll)
+        let nx = x * cr - y * sr
+        let ny = x * sr + y * cr
+        x = nx
+        y = ny
+    }
+    if pitch != 0.0 {
+        let cp = cosf(pitch)
+        let sp = sinf(pitch)
+        let ny = y * cp - z * sp
+        let nz = y * sp + z * cp
+        y = ny
+        z = nz
+    }
+    if yaw != 0.0 {
+        let cy = cosf(yaw)
+        let sy = sinf(yaw)
+        let nx = x * cy + z * sy
+        let nz = -x * sy + z * cy
+        x = nx
+        z = nz
+    }
+    v3(x, y, z)
+}
+
+/// Deterministic hash in [0, 1) matching the archive furnishing layout.
+pub fn hash3(x: f32, z: f32, s: f32) -> f32 {
+    let v = sinf(x * 127.1 + z * 311.7 + s * 74.7) * 43758.5453
+    v - floorf(v)
+}
+pub fn hash2(x: f32, z: f32) -> f32 { hash3(x, z, 0.0) }
+pub fn seg_hash(s: f32) -> f32 {
+    let v = sinf(s * 127.1) * 43758.5453
+    v - floorf(v)
+}
+
+/// Fast seeded xorshift32 for audio noise & events.
+@derive(Copy)
+pub struct Rng32 { s: u32 = 2463534242u32 }
+@overflow(wrap)
+pub fn Rng32.next(mut r: Rng32) -> f32 {
+    if r.s == 0u32 { r.s = 2463534242u32 }
+    r.s ^= r.s << 13
+    r.s ^= r.s >> 17
+    r.s ^= r.s << 5
+    (r.s >> 8).to_f32() / 16777216.0
+}
+pub fn Rng32.signed(mut r: Rng32) -> f32 { r.next() * 2.0 - 1.0 }
+pub fn Rng32.range(mut r: Rng32, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.next() }
+
+/// Soft saturating waveshaper (fast tanh approximation) for audio limiting.
+pub fn soft_clip(x: f32) -> f32 {
+    let c = clampf(x, -3.0, 3.0)
+    let c2 = c * c
+    c * (27.0 + c2) / (27.0 + 9.0 * c2)
+}
+
+/// Build column-major view-projection matrix for WebGPU (depth 0..1).
+/// Writes 16 floats at `out[offset..offset+16]` and returns forward vector.
+pub fn write_view_proj(eye: V3, yaw: f32, pitch: f32, aspect: f32, mut out: Vec<f32>, off: u64) -> V3 {
+    let cp = cosf(pitch)
+    let sp = sinf(pitch)
+    let sy = sinf(yaw)
+    let cy = cosf(yaw)
+    let f = v3(sy * cp, sp, cy * cp)
+    let r = v3(cy, 0.0, -sy)
+    let u = v3(f.y * r.z - f.z * r.y, f.z * r.x - f.x * r.z, f.x * r.y - f.y * r.x)
+    let near: f32 = 0.08
+    let far: f32 = 80.0
+    // 1 / tan(1.15 / 2) ≈ 1 / tan(0.575)
+    let t: f32 = cosf(0.575) / sinf(0.575)
+    let s0 = t / maxf(aspect, 0.1)
+    let s1 = t
+    let s2 = far / (near - far)
+    let row0 = r
+    let row1 = u
+    let row2 = v3(-f.x, -f.y, -f.z)
+    out[off + 0] = row0.x * s0
+    out[off + 1] = row1.x * s1
+    out[off + 2] = row2.x * s2
+    out[off + 3] = f.x
+    out[off + 4] = row0.y * s0
+    out[off + 5] = row1.y * s1
+    out[off + 6] = row2.y * s2
+    out[off + 7] = f.y
+    out[off + 8] = row0.z * s0
+    out[off + 9] = row1.z * s1
+    out[off + 10] = row2.z * s2
+    out[off + 11] = f.z
+    out[off + 12] = -row0.dot(eye) * s0
+    out[off + 13] = -row1.dot(eye) * s1
+    out[off + 14] = -row2.dot(eye) * s2 + (far * near) / (near - far)
+    out[off + 15] = -f.dot(eye)
+    f
 }
