@@ -356,8 +356,8 @@ pub fn World.tick(mut w: World, dt_in: f32, inp: [f32]) -> u32 {
     }
     w.time += dt
 
-    w.yaw = w.yaw + inp[2] * 0.0022
-    w.pitch = clampf(w.pitch - inp[3] * 0.0022, -1.2, 1.2)
+    w.yaw = w.yaw + inp[2] * 0.0034
+    w.pitch = clampf(w.pitch - inp[3] * 0.0034, -1.2, 1.2)
     if inp[5] > 0.5 && w.battery > 0.0 {
         w.torch = !w.torch
         w.emit(if w.torch { SND_CLICK_ON } else { SND_CLICK_OFF }, 0.0, 0.14, 0.0)

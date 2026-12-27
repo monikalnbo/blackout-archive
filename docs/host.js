@@ -249,7 +249,7 @@ ensureModelCapacity(1);
 let sceneTex = null, sceneDepth = null, postBind = null;
 const postSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 function resize() {
-  const dpr = Math.min(devicePixelRatio || 1, 1.75);
+  const dpr = Math.min(devicePixelRatio || 1, 1.25);
   canvas.width = Math.max(1, Math.floor(innerWidth * dpr));
   canvas.height = Math.max(1, Math.floor(innerHeight * dpr));
   sceneTex?.destroy(); sceneDepth?.destroy();
@@ -334,6 +334,7 @@ addEventListener('keydown', (ev) => {
   if (ev.code === 'KeyF') torchEdge = 1;
   if (ev.code === 'KeyE' || ev.code === 'Space') useEdge = 1;
   if (ev.code === 'KeyM') mapWrap.classList.toggle('hidden');
+  if (ev.code === 'KeyM') mapWrap.classList.toggle('hidden');
   if (ev.code === 'KeyR') restartEdge = 1;
 });
 addEventListener('keyup', (ev) => { keys[ev.code] = false; });
@@ -341,18 +342,26 @@ addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 addEventListener('mousemove', (ev) => {
   if (document.pointerLockElement === canvas) { lookDX += ev.movementX; lookDY += ev.movementY; }
 });
+function lockPointer() {
+  try {
+    const p = canvas.requestPointerLock({ unadjustedMovement: true });
+    if (p && p.catch) p.catch(() => canvas.requestPointerLock());
+  } catch {
+    canvas.requestPointerLock();
+  }
+}
 overlay.addEventListener('click', () => {
   initAudio();
   overlay.classList.add('hidden');
   hud.classList.remove('hidden');
   playing = true;
   canvas.focus();
-  canvas.requestPointerLock();
+  lockPointer();
 });
 canvas.addEventListener('click', () => {
   if (playing && document.pointerLockElement !== canvas) {
     canvas.focus();
-    canvas.requestPointerLock();
+    lockPointer();
   }
 });
 
@@ -379,17 +388,25 @@ function updateHud(g) {
   if (msg !== hudMsg) { hudMsg = msg; msgEl.textContent = msg; }
 }
 
+let mapBase = null;
 function drawMinimap(g) {
   if (mapWrap.classList.contains('hidden')) return;
   const cw = minimap.width / MAP_W, ch = minimap.height / MAP_H;
-  mctx.fillStyle = '#07090d';
-  mctx.fillRect(0, 0, minimap.width, minimap.height);
-  for (let cz = 0; cz < MAP_H; cz++) {
-    for (let cx = 0; cx < MAP_W; cx++) {
-      mctx.fillStyle = mapWalls[cz * MAP_W + cx] ? '#1b202a' : '#0e1218';
-      mctx.fillRect(cx * cw, cz * ch, cw - 0.5, ch - 0.5);
+  if (!mapBase) {
+    mapBase = document.createElement('canvas');
+    mapBase.width = minimap.width;
+    mapBase.height = minimap.height;
+    const bctx = mapBase.getContext('2d');
+    bctx.fillStyle = '#07090d';
+    bctx.fillRect(0, 0, minimap.width, minimap.height);
+    for (let cz = 0; cz < MAP_H; cz++) {
+      for (let cx = 0; cx < MAP_W; cx++) {
+        bctx.fillStyle = mapWalls[cz * MAP_W + cx] ? '#1b202a' : '#0e1218';
+        bctx.fillRect(cx * cw, cz * ch, cw - 0.5, ch - 0.5);
+      }
     }
   }
+  mctx.drawImage(mapBase, 0, 0);
   const fn = e.ba_frame(world, frameS.ptr, 128);
   const f = view(frameS.ptr, fn);
   const sx = minimap.width / (MAP_W * 2), sz = minimap.height / (MAP_H * 2);
@@ -429,6 +446,7 @@ function drawMinimap(g) {
 
 // ---- main loop ------------------------------------------------------------------
 const uniData = new Float32Array(160);
+const postData = new Float32Array(4);
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -460,8 +478,8 @@ function frameInner(now) {
   uniData.set(g, 0);
   uniData.set(view(lightsS.ptr, 96), 64);
   device.queue.writeBuffer(uniBuf, 0, uniData);
-  device.queue.writeBuffer(postUniBuf, 0,
-    new Float32Array([g[24], g[31], canvas.width, canvas.height]));
+  postData[0] = g[24]; postData[1] = g[31]; postData[2] = canvas.width; postData[3] = canvas.height;
+  device.queue.writeBuffer(postUniBuf, 0, postData);
 
   // Stage per-draw model matrices + glow at 256-byte strides.
   ensureModelCapacity(draws);
@@ -475,11 +493,11 @@ function frameInner(now) {
   streamNextChunk(); // Incrementally stream 1 static chunk per frame.
   const pz = g[38];
   const enc = device.createCommandEncoder();
-  const drawAll = (pass, modelBind) => {
-    // Draw visible static chunks within 22m of player Z (beyond fog = culled).
+  const drawAll = (pass, modelBind, cullZ) => {
+    // Draw visible static chunks within fog/shadow range of player Z.
     pass.setBindGroup(1, modelBind, [0]);
     for (const ch of chunks) {
-      if (pz + 22 < ch.z0 || pz - 22 > ch.z1) continue;
+      if (pz + cullZ < ch.z0 || pz - cullZ > ch.z1) continue;
       pass.setVertexBuffer(0, ch.buf);
       pass.draw(ch.verts, 1, 0, 0);
     }
@@ -499,7 +517,7 @@ function frameInner(now) {
       depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
   shadowPass.setPipeline(shadowPipe);
   shadowPass.setBindGroup(0, shadowBind);
-  drawAll(shadowPass, shadowModelBind);
+  drawAll(shadowPass, shadowModelBind, 13);
   shadowPass.end();
   // 2. HDR scene.
   const scenePass = enc.beginRenderPass({
@@ -509,7 +527,7 @@ function frameInner(now) {
       depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
   scenePass.setPipeline(scenePipe);
   scenePass.setBindGroup(0, sceneBind);
-  drawAll(scenePass, sceneModelBind);
+  drawAll(scenePass, sceneModelBind, 15);
   scenePass.end();
   // 3. Post to canvas.
   const postPass = enc.beginRenderPass({
