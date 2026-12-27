@@ -150,7 +150,7 @@ pub fn build_frame(mut w: World, mut f: Frame) {
     // Loop gains: hum follows the flash, breath/drone follow dread.
     // dread^1.6 approximated as dread^1.5; the difference is inaudible.
     f.g.push(flash * 0.9)
-    f.g.push(if w.state == 0 { dread * sqrtf(dread) * 0.14 } else { 0.0 })
+    f.g.push(if w.state == 0 { dread * sqrtf(dread) * 0.26 } else { 0.0 })
     f.g.push(0.04 + dread * 0.07)
     f.g.push(0.016)
     // Torch shadow camera: same eye and facing, wider and shorter.

@@ -87,6 +87,15 @@ pub fn step_monster(mut w: World, dt: f32, run: bool) -> f32 {
     }
     w.prev_alert = w.alert
     w.mphase = w.mphase + dt * (if w.alert { 4.6 } else { 3.0 })
+    let mstep_p = std.f32.floor(w.mphase / PI).to_i64()
+    if mstep_p != w.mstep_phase {
+        w.mstep_phase = mstep_p
+        if mdist < 14.0 && w.smash_cd <= 0.0 {
+            let att = (1.0 - mdist / 14.0)
+            let mvol = att * (if w.alert { 0.28 } else { 0.14 })
+            w.emit(SND_STEP, w.pan_to(w.mx, w.mz), mvol, 0.0)
+        }
+    }
 
     if w.smash_cd <= 0.0 {
         w.repath = w.repath - dt
@@ -124,7 +133,8 @@ pub fn step_monster(mut w: World, dt: f32, run: bool) -> f32 {
             if w.smash_idx < w.scene.chairs.len() {
                 w.scene.chairs[w.smash_idx].intact = false
                 let ch = w.scene.chairs[w.smash_idx]
-                w.emit(SND_CLANG, w.pan_to(ch.x, ch.z), 0.35, 0.0)
+                w.emit(SND_CLANG, w.pan_to(ch.x, ch.z), 0.28, 0.0)
+                w.emit(SND_STEP, w.pan_to(ch.x, ch.z), 0.32, 0.0)
             }
             w.smash_idx = 999
         }

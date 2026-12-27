@@ -41,6 +41,7 @@ pub struct World {
     mvx: f32 = 0.0
     mvz: f32 = 1.0
     mphase: f32 = 0.0
+    mstep_phase: i64 = 0
     smash_cd: f32 = 0.0
     smash_idx: u64 = 999
     hunt_t: f32 = 0.0
@@ -142,6 +143,7 @@ pub fn World.reset(mut w: World, seed: u64) {
     w.mvx = 0.0
     w.mvz = 1.0
     w.mphase = 0.0
+    w.mstep_phase = 0
     w.smash_cd = 0.0
     w.smash_idx = 999
     w.hunt_t = 0.0
